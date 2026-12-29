@@ -22,6 +22,7 @@ pub mod car_detail;
 mod child_guard;
 pub mod crowds;
 pub mod cutscene_bars;
+pub(crate) mod cutscene_question;
 pub mod finer;
 mod dead_ends;
 pub mod effects;
@@ -47,13 +48,16 @@ mod record_room;
 pub mod full_reflections;
 mod reflection_tiles;
 mod requests;
+mod series_s_pool;
 pub mod shapes;
 mod shared_shader;
 mod slot_pools;
 mod small;
 mod tables;
+pub(crate) mod texture_relief;
 mod textures;
 pub mod threads;
+mod tree_fade;
 mod tree_keys;
 mod tree_quality;
 mod uploads;
@@ -183,6 +187,8 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     }
     cutscene_bars::install(base);
     // SAFETY: by contract.
+    unsafe { cutscene_question::install(base) };
+    // SAFETY: by contract.
     unsafe { finer::install(base) };
     // (Ends of the game players met, kept from happening.)
     record_guard::install(crate::title::BUILD, base);
@@ -192,6 +198,8 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     unsafe { child_guard::install(crate::title::BUILD, base) };
     // SAFETY: by contract.
     unsafe { tree_quality::install(crate::title::BUILD, base) }?;
+    // SAFETY: image mapped at `base` and idle.
+    unsafe { tree_fade::install(crate::title::BUILD, base) };
     instance_list::install(crate::title::BUILD, base);
     // SAFETY: all engine sites are still idle. Abort startup on a partial installation.
     unsafe { fast_sim::install(base)? };
@@ -199,6 +207,8 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     weather::install(base);
     rain::install(base, weather::installed());
     // (Places where the game ends, never comes back, or waits with its processor held; each has its switch.)
+    // SAFETY: image mapped at `base` and idle.
+    unsafe { series_s_pool::install(crate::title::BUILD, base) };
     dead_ends::install(crate::title::BUILD, base);
     pool_empty::install(crate::title::BUILD, base);
     slot_pools::install(crate::title::BUILD, base);

@@ -1,9 +1,9 @@
 Clancy for GTX - como instalar e jogar
 ======================================
 
-Fork otimizado do Clancy (ka1qux/clancy-larp v3.1.2) com suporte em 1 clique,
-presets recomendados no launcher e otimizações de VRAM para placas NVIDIA
-GeForce GTX série 16 (4 GB e 6 GB).
+Fork otimizado do Clancy (ka1qux/clancy-larp v3.1.4) com suporte em 1 clique,
+presets recomendados no launcher, telemetria [GTX-DIAG] e otimizações de
+VRAM/PCIe para placas NVIDIA GeForce GTX série 16 (4 GB e 6 GB).
 Usa a SUA cópia do jogo (a pasta com game_scarlett_master.exe). Nenhum
 arquivo do jogo vem incluído.
 

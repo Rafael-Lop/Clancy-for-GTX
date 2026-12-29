@@ -34,6 +34,7 @@ use super::submit::Submission;
 use super::tokens::{Kept, Left};
 use super::turns::{Card, Turns};
 use super::views::TITLE;
+use super::written;
 use crate::title::get;
 
 /// What we keep for a context of the engine's, for good.
@@ -666,7 +667,7 @@ extern "system" fn table_constants(records: usize, entry: u32, object: usize) ->
 impl State {
     /// Bits 16 to 25 of what a layout says of an entry are its place among the table's records.
     fn entry(&self, records: usize, entry: u32) {
-        self.r.counts.ready_written.fetch_add(1, Relaxed);
+        self.r.ready_written.fetch_add(1, Relaxed);
         let record = records + 32 * (entry as usize >> 16 & 0x3ff);
         if let Some(slot) = self.place(record) {
             // SAFETY: a record of the engine's persistent heap it has just written.
@@ -937,9 +938,15 @@ extern "system" fn created(object: usize, init: *const Init) -> u64 {
     result
 }
 
+/// The engine's unlock takes the lock alone. Ours is told as well where it was called from, and what its caller has in rbx (`written.rs`).
+#[unsafe(naked)]
 extern "system" fn unlocked(lock: usize) -> u64 {
-    // SAFETY: the engine's lock, still open.
-    listening("an unlock", |s| unsafe { s.buffers.unlocked(lock) });
+    core::arch::naked_asm!("mov rdx, [rsp]", "mov r8, rbx", "jmp {to}", to = sym unlocked_from)
+}
+
+extern "system" fn unlocked_from(lock: usize, back: usize, rbx: usize) -> u64 {
+    // SAFETY: the engine's lock, still open; the title lies where it is.
+    listening("an unlock", |s| unsafe { s.buffers.unlocked(lock, written::bytes(s.base, back, rbx)) });
     original!(O_UNLOCK, fn(usize) -> u64, lock)
 }
 
@@ -1046,6 +1053,36 @@ extern "system" fn frame_ends() -> u64 {
             s.sheets.lock().unwrap_or_else(|e| e.into_inner()).frame(r);
         });
         s.r.frame();
+        if super::strayed::take_reclaim()
+            && let Some([used, room, _]) = super::card::memory()
+            && used + super::strayed::RECLAIM_ROOM <= room
+        {
+            let outside = super::strayed::bytes();
+            if outside >= super::strayed::RECLAIM_OUTSIDE {
+                let mut items = s.r.textures.active_pageables();
+                let tex_count = items.len();
+                items.extend(s.r.rays.pageables());
+                let ray_count = items.len() - tex_count;
+                let began = std::time::Instant::now();
+                let mut done = (0usize, 0u64);
+                let ran = s.lists.with_idle(std::time::Duration::from_secs(2), || {
+                    done = super::strayed::reclaim_pageables(&s.r.device, &items);
+                });
+                if ran {
+                    tracing::info!(
+                        "PC renderer: {} MiB still outside the card after textures moved: reclaimed residency for {} of {} active textures and {} ray heaps ({} MiB) in {:.1} ms",
+                        outside >> 20,
+                        done.0,
+                        tex_count,
+                        ray_count,
+                        done.1 >> 20,
+                        began.elapsed().as_secs_f64() * 1000.0
+                    );
+                } else {
+                    tracing::warn!("PC renderer: skipped residency reclaim: queues did not drain in time");
+                }
+            }
+        }
         super::frames::ends(s.r.counts.draws.load(Relaxed));
         super::many::OURS.frame(s.r.counts.dispatches.load(Relaxed));
         super::lead::ended();
@@ -1148,6 +1185,32 @@ impl State {
                 let contexts = self.contexts.read().unwrap_or_else(|e| e.into_inner()).len();
                 let panics = self.panics.load(Relaxed);
                 tracing::info!("PC renderer: {}; {contexts} contexts, {panics} panics; {}", self.frame_end.line(), r.ends.line());
+                let tier = super::card::tier();
+                let diag_on = !matches!(tier, super::card::VramTier::Standard)
+                    || std::env::var("CLANCY_GTX_DIAG").is_ok_and(|v| matches!(v.trim(), "1" | "on"));
+                if diag_on {
+                    let [used, room, shared] = super::card::memory().unwrap_or([0; 3]);
+                    let moved = super::strayed::bytes() >> 20;
+                    let behind = super::limit::behind_bytes() >> 20;
+                    let left_files = super::limit::left_for_files([used, room]) >> 20;
+                    let (sp_live, sp_heaps, sp_empty, sp_half, sp_mirror) = r.space.gtx_diag();
+                    let (tex_mib, tex_demoted) = r.textures.gtx_diag();
+                    let (fc_all, fc_free) = r.views.files.memory();
+                    let (fb_all, _) = r.views.files.memory_beside();
+                    let auto_tex = crate::engine::texture_relief::line().unwrap_or_else(|| "off/0".into());
+                    tracing::info!(
+                        "PC renderer: [GTX-DIAG] tier={tier:?} vram={}/{}MiB moved={moved}MiB shared={}MiB | behind={behind}MiB left_files={left_files:+}MiB relief={} short={} | space={sp_live}/{sp_heaps}MiB(empty={sp_empty},half={sp_half},mirror={}) | tex={tex_mib}MiB(demoted={tex_demoted}MiB) | files_card={}MiB(free={}MiB) files_beside={}MiB | auto_tex={auto_tex}",
+                        used >> 20,
+                        room >> 20,
+                        shared >> 20,
+                        super::limit::beside(),
+                        super::card::short(),
+                        if sp_mirror { "on" } else { "off" },
+                        fc_all >> 20,
+                        fc_free >> 20,
+                        fb_all >> 20,
+                    );
+                }
             }
         }
     }

@@ -350,9 +350,9 @@ grp_weather = Weather (experimental)
 grp_window = Window and picture
 gtx_guide_note = GTX 1650 / 1650 SUPER (4 GB — Small4Gb tier): 1280x720 · FSR 3.1 Quality · FSR FG 2x (or XeSS FG 2x) · Textures 2 levels down (or 3) · Series S · 30 FPS (or 25 = 50 with FG) · HDR and RT off.\nGTX 1660 / 1660 SUPER / 1660 Ti (6 GB — Medium6Gb tier): 1920x1080 Full HD · FSR 3.1 Balanced · FSR FG 2x (or XeSS FG 2x) · Textures 2 levels down · Series S · 30 FPS (or 25 = 50 with FG) · HDR and RT off.\n4 GB tip: close browsers and Discord hardware acceleration to free +300-500 MiB of VRAM.
 gtx_guide_title = Recommended for GTX 16xx (4 GB & 6 GB)
-gtx_reco_4gb_note = Active native tier: Small4Gb (2 MiB heaps + Most-Full Packing + VRAM frame-data mirror without ReBAR).\nRecommended: 1280x720 · FSR 3.1 Quality · FSR FG 2x (or XeSS FG 2x) · Textures 2 levels down (or 3) · Series S · 30 FPS (or 25 = 50 with FG) · HDR and RT off.\n4 GB tip: close browsers and Discord hardware acceleration to free +300-500 MiB of VRAM.
+gtx_reco_4gb_note = Active native tier: Small4Gb (2 MiB heaps + Most-Full Packing + GDDR6 texture protection + auto-textures + partial unlocks + GTX-DIAG).\nRecommended: 1280x720 · FSR 3.1 Quality · FSR FG 2x (or XeSS FG 2x) · Textures 2 levels down (or 3) · Series S · 30 FPS (or 25 = 50 with FG) · HDR and RT off.\n4 GB tip: close browsers and Discord hardware acceleration to free +300-500 MiB of VRAM.
 gtx_reco_4gb_title = Recommended for GTX 16xx (4 GB VRAM)
-gtx_reco_6gb_note = Active native tier: Medium6Gb (2 MiB heaps + Most-Full Packing + VRAM frame-data mirror without ReBAR).\nRecommended: 1920x1080 Full HD · FSR 3.1 Balanced · FSR FG 2x (or XeSS FG 2x) · Textures 2 levels down · Series S · 30 FPS (or 25 = 50 with FG) · HDR and RT off.
+gtx_reco_6gb_note = Active native tier: Medium6Gb (2 MiB heaps + Most-Full Packing + VRAM frame mirror + auto-textures + partial unlocks + GTX-DIAG).\nRecommended: 1920x1080 Full HD · FSR 3.1 Balanced · FSR FG 2x (or XeSS FG 2x) · Textures 2 levels down · Series S · 30 FPS (or 25 = 50 with FG) · HDR and RT off.
 gtx_reco_6gb_title = Recommended for GTX 16xx (6 GB VRAM)
 hdr = HDR10 output
 hdr_note = Rec.2100 PQ; needs HDR on in Windows. Off: SDR, gamma 2.4

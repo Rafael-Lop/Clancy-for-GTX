@@ -71,6 +71,9 @@ const PER: u64 = STEP / GRANULE;
 const HEAP: u64 = 4 << 20;
 /// Frames such a heap stays with nothing in it.
 const KEPT: u64 = 300;
+/// They go back one by one, so far apart: Windows takes 0.25 ms for each MiB, nobody else gets to the card's memory meanwhile, and after a fast drive
+/// there are a hundred at once.
+const BETWEEN: std::time::Duration = std::time::Duration::from_millis(4);
 /// With fewer free granules than this, heaps are made ahead of need ...
 const LOW: usize = (32 << 20) / GRANULE as usize;
 /// ... and up to 48 MiB of empty heaps stay for reuse.
@@ -746,7 +749,21 @@ impl Second {
 
 /// Whether the card gets a part of the frames' data in memory of its own, too: where what the processor writes goes by copies, unless somebody says no.
 fn frames_on_card(copies: bool, said: Option<&str>) -> bool {
-    copies && !said.is_some_and(|v| matches!(v.trim(), "0" | "off"))
+    frames_on_card_for(copies, false, said)
+}
+
+/// Tier-aware variant: on 4 GB cards (`Small4Gb`), mirroring ~160 MiB of per-frame data in VRAM pushed
+/// space heaps up +161 MiB and tripled copy-queue waits on GTX 1650 SUPER; default off on 4 GB
+/// (still opt-in via `CLANCY_NATIVE_RENDER_FRAMES_ON_CARD=1`), on for 6 GB+ non-ReBAR cards.
+fn frames_on_card_for(copies: bool, small_4gb: bool, said: Option<&str>) -> bool {
+    if !copies {
+        return false;
+    }
+    match said.map(str::trim) {
+        Some("0" | "off") => false,
+        Some("1" | "on") => true,
+        _ => !small_4gb,
+    }
 }
 
 impl Space {
@@ -787,9 +804,18 @@ impl Space {
             copies,
             heap_bytes: heap_size(),
             any_copied: AtomicBool::new(false),
-            frames_on_card: frames_on_card(copies, std::env::var("CLANCY_NATIVE_RENDER_FRAMES_ON_CARD").ok().as_deref()),
+            frames_on_card: frames_on_card_for(
+                copies,
+                matches!(card::tier(), card::VramTier::Small4Gb),
+                std::env::var("CLANCY_NATIVE_RENDER_FRAMES_ON_CARD").ok().as_deref(),
+            ),
             // (Tests write into the pages and tell nobody; the one that is about them turns it on.)
-            pages_on_card: !cfg!(test) && frames_on_card(copies, std::env::var("CLANCY_NATIVE_RENDER_PAGES_ON_CARD").ok().as_deref()),
+            pages_on_card: !cfg!(test)
+                && frames_on_card_for(
+                    copies,
+                    matches!(card::tier(), card::VramTier::Small4Gb),
+                    std::env::var("CLANCY_NATIVE_RENDER_PAGES_ON_CARD").ok().as_deref(),
+                ),
             worker: AtomicBool::new(false),
             called: Condvar::new(),
             frame: AtomicU64::new(0),
@@ -1092,7 +1118,7 @@ impl Space {
     }
 
     fn lock(&self) -> MutexGuard<'_, Backing> {
-        self.backing.lock().unwrap_or_else(|e| e.into_inner())
+        slow::locked(&self.backing, On::SpaceBooks)
     }
 
     /// The window of a step, made at its first use (under the backing's lock).
@@ -1582,7 +1608,7 @@ impl Space {
                 self.called.notify_one();
             }
         } else {
-            let gone = self.past(&mut b);
+            let gone = self.past(&mut b, usize::MAX);
             drop(b);
             self.let_heaps_go(gone);
         }
@@ -1630,7 +1656,7 @@ impl Space {
         let (gone, more) = {
             let mut b = self.lock();
             loop {
-                let (gone, more) = (self.past(&mut b), b.free_count < self.low_granules());
+                let (gone, more) = (self.past(&mut b, 1), b.free_count < self.low_granules());
                 if more || !gone.is_empty() {
                     break (gone, more);
                 }
@@ -1640,7 +1666,11 @@ impl Space {
                 b = self.called.wait(b).unwrap_or_else(|e| e.into_inner());
             }
         };
+        let rests = wait && !more && !gone.is_empty();
         self.let_heaps_go(gone);
+        if rests {
+            std::thread::sleep(BETWEEN);
+        }
         if more {
             let heap = self.heap_to_deal()?;
             self.counts.ahead.fetch_add(1, Relaxed);
@@ -1649,13 +1679,13 @@ impl Space {
         Ok(true)
     }
 
-    /// Heaps nothing leads to any more, out of the books.
-    fn past(&self, b: &mut Backing) -> Vec<Heap> {
+    /// Heaps nothing leads to any more, out of the books: `most` of them.
+    fn past(&self, b: &mut Backing, most: usize) -> Vec<Heap> {
         if b.gone.is_empty() {
             return Vec::new();
         }
         let done = self.mapper.done();
-        let count = b.gone.iter().take_while(|(sent, _)| *sent <= done).count();
+        let count = b.gone.iter().take(most).take_while(|(sent, _)| *sent <= done).count();
         b.gone.drain(..count).map(|(_, h)| h).collect()
     }
 
@@ -1689,7 +1719,7 @@ impl Space {
         // (Counted once: there are thousands of heaps, and hundreds can run empty in one frame.)
         let mut empty = None;
         while let Some(&(since, n, at)) = b.empty.front()
-            && (since + kept <= now || card::is_done_with(at))
+            && (since + kept <= now || card::stock_done_with(at))
         {
             b.empty.pop_front();
             // (Used again since: if it ran empty again, that is written down behind this one.)
@@ -2270,6 +2300,21 @@ impl Space {
     /// Bytes of the heaps, without what of the frames' data lies in ordinary memory.
     pub(super) fn bytes_on_card(&self) -> u64 {
         self.counts.heaps.load(Relaxed).saturating_sub(self.arena.get().map_or(0, |b| b.len - b.on_card) + self.counts.beside.load(Relaxed))
+    }
+
+    /// Compact `[GTX-DIAG]` summary for `space` (live MiB, heaps MiB, empty count, <50% count, mirror flag).
+    pub(crate) fn gtx_diag(&self) -> (u64, u64, u64, u64, bool) {
+        let c = &self.counts;
+        let live = (c.backed.load(Relaxed).saturating_sub(c.given_back.load(Relaxed))) >> 20;
+        let heaps = c.heaps.load(Relaxed) >> 20;
+        let (empty, half) = {
+            let b = self.lock();
+            b.heaps.iter().filter(|t| t.heap.is_some() && !t.shows.is_empty()).fold((0u64, 0u64), |(e, h), t| {
+                let used = u64::from(t.used) * GRANULE;
+                (e + u64::from(used == 0), h + u64::from(used != 0 && used < self.heap_bytes / 2))
+            })
+        };
+        (live, heaps, empty, half, self.frames_on_card)
     }
 
     /// The counters in one line.

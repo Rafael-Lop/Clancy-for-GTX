@@ -94,6 +94,11 @@ pub(super) fn set_behind(bytes: u64) {
     BEHIND.store(bytes, Relaxed);
 }
 
+/// Bytes currently demoted to minimum residency priority (`stale`).
+pub(super) fn behind_bytes() -> u64 {
+    BEHIND.load(Relaxed)
+}
+
 /// How much room there has to be besides for textures to come back to the card, if `asked` is what those want who chose it.
 pub(super) fn comfort(asked: i64) -> i64 {
     comfort_by(asked, BESIDE.load(Relaxed), OVER.load(Relaxed))
@@ -156,7 +161,19 @@ pub(super) fn left_for_files(memory: [u64; 2]) -> i64 {
 }
 
 fn left_by([used, room]: [u64; 2], behind: u64, asked: bool, over: bool) -> i64 {
-    if over && !asked { room.saturating_sub(close_margin().saturating_sub(behind).max(CLOSEST)) as i64 - used as i64 } else { left([used, room]) }
+    if over && !asked {
+        // Clancy for GTX (4 GB): stale/4K targets demoted to MINIMUM (`behind`) are evicted by WDDM
+        // before active gameplay buffers. Crediting them against `used` (capped at 512 MiB) stops
+        // Card Relief from evicting ALL 840 MiB of active world textures to PCIe system RAM, which
+        // previously slowed the G-buffer pass from 3.9 ms to 13.6 ms on GTX 1650 SUPER.
+        if matches!(super::card::tier(), super::card::VramTier::Small4Gb) {
+            let effective_used = used.saturating_sub(behind.min(512 << 20));
+            return room.saturating_sub(CLOSEST) as i64 - effective_used as i64;
+        }
+        room.saturating_sub(close_margin().saturating_sub(behind).max(CLOSEST)) as i64 - used as i64
+    } else {
+        left([used, room])
+    }
 }
 
 /// Memory of the PC's own that only the card uses.

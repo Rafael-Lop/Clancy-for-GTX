@@ -43,6 +43,22 @@ const MARKS_THEN: usize = 1024;
 const LISTS_THEN: usize = 512;
 const NAMED_THEN: [usize; 2] = [16, 6];
 
+/// Clancy for GTX: sample GPU passes twice as often (~90s) and report top 24 passes on 4/6 GB cards
+/// so we can pinpoint per-shader bottlenecks cleanly without overhead on normal frames.
+fn every_frames() -> u64 {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb | super::card::VramTier::Medium6Gb => 1800,
+        super::card::VramTier::Standard => EVERY,
+    }
+}
+
+fn named_then() -> [usize; 2] {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb | super::card::VramTier::Medium6Gb => [24, 8],
+        super::card::VramTier::Standard => NAMED_THEN,
+    }
+}
+
 /// The end of a list: what goes back to its layout between lists.
 pub(crate) const HOME: u64 = 1;
 pub(crate) const COPIES: u64 = 2;
@@ -255,7 +271,7 @@ pub(crate) fn wanted() -> u32 {
 pub(crate) fn start(device: &ID3D12Device) {
     CLOCK.get_or_init(|| {
         let size = match variable() {
-            None => (MARKS_THEN, LISTS_THEN, NAMED_THEN),
+            None => (MARKS_THEN, LISTS_THEN, named_then()),
             Some(0) => return None,
             Some(_) => {
                 let named = std::env::var("CLANCY_NATIVE_RENDER_TIMES_NAMED").ok().and_then(|n| n.trim().parse().ok());
@@ -342,7 +358,8 @@ impl Looks {
             self.rest = REST;
         }
         // (None of the others in the first minutes: the game loads.)
-        if slow || frame >= EVERY && frame.is_multiple_of(EVERY) {
+        let every = every_frames();
+        if slow || frame >= every && frame.is_multiple_of(every) {
             self.from = Some(frame);
             return Then::Begins;
         }

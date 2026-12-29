@@ -350,9 +350,9 @@ grp_weather = Clima (experimental)
 grp_window = Janela e imagem
 gtx_guide_note = GTX 1650 / 1650 SUPER (4 GB — perfil Small4Gb): 1280x720 · FSR 3.1 Qualidade · Frame Gen FSR 2x (ou XeSS 2x) · Texturas 2 níveis abaixo (ou 3) · Series S · 30 FPS (ou 25 = 50 com FG) · HDR e RT desligados.\nGTX 1660 / 1660 SUPER / 1660 Ti (6 GB — perfil Medium6Gb): 1920x1080 Full HD · FSR 3.1 Equilibrado · Frame Gen FSR 2x (ou XeSS 2x) · Texturas 2 níveis abaixo · Series S · 30 FPS (ou 25 = 50 com FG) · HDR e RT desligados.\nDica 4 GB: feche navegador e aceleração de hardware do Discord para liberar +300–500 MiB de VRAM.
 gtx_guide_title = Recomendado para GTX 16xx (4 GB e 6 GB)
-gtx_reco_4gb_note = Perfil nativo Small4Gb ativo (heaps de 2 MiB + Most-Full Packing + cópia de quadros em VRAM sem ReBAR).\nRecomendado: 1280x720 · FSR 3.1 Qualidade · Frame Gen FSR 2x (ou XeSS 2x) · Texturas 2 níveis abaixo (ou 3) · Series S · 30 FPS (ou 25 = 50 com FG) · HDR e RT desligados.\nDica 4 GB: feche navegador e aceleração de hardware do Discord para liberar +300–500 MiB de VRAM.
+gtx_reco_4gb_note = Perfil nativo Small4Gb ativo (heaps de 2 MiB + Most-Full Packing + proteção GDDR6 + auto-texturas + cópias parciais + log GTX-DIAG).\nRecomendado: 1280x720 · FSR 3.1 Qualidade · Frame Gen FSR 2x (ou XeSS 2x) · Texturas 2 níveis abaixo (ou 3) · Series S · 30 FPS (ou 25 = 50 com FG) · HDR e RT desligados.\nDica 4 GB: feche navegador e aceleração de hardware do Discord para liberar +300–500 MiB de VRAM.
 gtx_reco_4gb_title = Recomendado para GTX 16xx (4 GB VRAM)
-gtx_reco_6gb_note = Perfil nativo Medium6Gb ativo (heaps de 2 MiB + Most-Full Packing + cópia de quadros em VRAM sem ReBAR).\nRecomendado: 1920x1080 Full HD · FSR 3.1 Equilibrado · Frame Gen FSR 2x (ou XeSS 2x) · Texturas 2 níveis abaixo · Series S · 30 FPS (ou 25 = 50 com FG) · HDR e RT desligados.
+gtx_reco_6gb_note = Perfil nativo Medium6Gb ativo (heaps de 2 MiB + Most-Full Packing + espelho de quadros em VRAM + auto-texturas + cópias parciais + log GTX-DIAG).\nRecomendado: 1920x1080 Full HD · FSR 3.1 Equilibrado · Frame Gen FSR 2x (ou XeSS 2x) · Texturas 2 níveis abaixo · Series S · 30 FPS (ou 25 = 50 com FG) · HDR e RT desligados.
 gtx_reco_6gb_title = Recomendado para GTX 16xx (6 GB VRAM)
 hdr = Saída HDR10
 hdr_note = Rec.2100 PQ; precisa do HDR ligado no Windows. Desligado: SDR, gama 2,4
