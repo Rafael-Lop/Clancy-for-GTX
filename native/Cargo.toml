@@ -91,3 +91,9 @@ inherits = "release"
 # beside release and diag.
 [profile.tracy]
 inherits = "release"
+
+# Fast development iteration profile (thin LTO, parallel codegen): ~1-2 min builds.
+[profile.fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 16

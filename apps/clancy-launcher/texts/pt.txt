@@ -949,6 +949,7 @@ upscaler_note = Nativo: só antialiasing. %: o tamanho do render por lado
 upscaling_note = O upscaling renderiza abaixo da saída: mais rápido, um pouco mais suave.
 v_1down = 1 nível abaixo
 v_2down = 2 níveis abaixo
+v_3down = 3 níveis abaixo
 v_auto = Automático
 v_borderless = Sem bordas
 v_default = Padrão

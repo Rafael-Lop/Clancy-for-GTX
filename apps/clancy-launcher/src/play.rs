@@ -169,8 +169,9 @@ fn exposure(value: &str) -> String {
 }
 
 /// What `settings.ini` (`file`) and `menu_style.ini` (`menu`) of the title's data take.
+/// Clancy for GTX: only RTX GPUs (`has_nvidia_rtx`) take the DLSS-only path; GTX cards use FSR + FSR/XeSS FG.
 pub fn menu_choices(s: &Settings, layer: Option<&Layer>) -> (Values, Values) {
-    menu_choices_on(s, layer, crate::system::has_nvidia())
+    menu_choices_on(s, layer, crate::system::has_nvidia_rtx())
 }
 
 /// The upscaler and the frame generation a game started from the choices `s` runs with, in the

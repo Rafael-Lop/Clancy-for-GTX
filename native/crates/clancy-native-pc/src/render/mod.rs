@@ -252,6 +252,14 @@ pub(crate) fn card_memory_left() -> Option<([i64; 2], bool)> {
 /// back, got it again, and with nothing kept every texture that came back was read and unpacked anew.
 const KEPT_ROOM: u64 = 512 << 20;
 
+fn kept_room() -> u64 {
+    match card::tier() {
+        card::VramTier::Small4Gb => 192 << 20,
+        card::VramTier::Medium6Gb => 320 << 20,
+        card::VramTier::Standard => KEPT_ROOM,
+    }
+}
+
 #[test]
 fn some_of_the_textures_kept_for_later_stay_theirs() {
     const MIB: u64 = 1 << 20;
@@ -266,7 +274,7 @@ fn some_of_the_textures_kept_for_later_stay_theirs() {
 
 fn left_beside([used, room]: [u64; 2], later: u64) -> [i64; 2] {
     let used = used.saturating_sub(later);
-    [limit::left([used, room]), limit::left([used + later.min(KEPT_ROOM), room])]
+    [limit::left([used, room]), limit::left([used + later.min(kept_room()), room])]
 }
 
 /// The number Windows has for the card, its upper half first.

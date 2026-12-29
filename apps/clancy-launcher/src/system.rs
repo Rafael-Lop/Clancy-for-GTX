@@ -70,10 +70,11 @@ pub struct Refusal {
 }
 
 impl Hardware {
-    /// The text key of the message for an unsupported card: a GTX's own, else the one that names
-    /// what the card lacks ([`Self::refusal_detail`]).
+    /// The text key of the message for an unsupported card: always names what D3D12 capability
+    /// the card lacks ([`Self::refusal_detail`]). Clancy for GTX unlocks Turing GTX 16xx cards
+    /// (which support Mesh Shaders Tier 1, SM 6.6 and Barycentrics).
     pub fn unsupported_key(&self) -> &'static str {
-        if self.gtx { "m_gpu_gtx" } else { "m_gpu_unsupported" }
+        "m_gpu_unsupported"
     }
 
     /// What the message for a refused card says the card lacks, and its driver: `mesh shader
@@ -325,6 +326,23 @@ pub fn has_nvidia() -> bool {
         || adapters().iter().any(|(n, p, _)| n.to_ascii_uppercase().contains("NVIDIA") || p.to_ascii_uppercase().contains("NVIDIA"))
 }
 
+/// Whether `gpu` is an NVIDIA RTX card (has Tensor Cores / DLSS).
+pub fn is_nvidia_rtx(gpu: &str) -> bool {
+    let g = gpu.to_ascii_uppercase();
+    (g.contains("NVIDIA") || g.contains("GEFORCE") || g.contains("QUADRO")) && g.contains("RTX")
+}
+
+/// An NVIDIA RTX card in this PC (supports DLSS; GTX cards use FSR 3.1 + FSR/XeSS FG instead).
+pub fn has_nvidia_rtx() -> bool {
+    if std::env::var("CLANCY_LAUNCHER_GTX").is_ok_and(|v| v.trim() == "1") {
+        return false;
+    }
+    if std::env::var("CLANCY_LAUNCHER_NVIDIA").is_ok_and(|v| v.trim() == "1") {
+        return true;
+    }
+    adapters().iter().any(|(n, _, _)| is_nvidia_rtx(n))
+}
+
 /// The RAM in bytes, and the commit limit (RAM and page files) in bytes.
 pub fn memory() -> (u64, u64) {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -533,7 +551,9 @@ pub fn hardware(layer: Option<&Layer>) -> Hardware {
     }
     let spoofed = real_card(&gpu, &listed).map(|real| std::mem::replace(&mut gpu, real));
     let gtx = is_nvidia_gtx(&gpu);
-    let unsupported = unsupported || gtx;
+    // Clancy for GTX: do NOT artificially block GTX GPUs by name!
+    // Only block cards that actually fail `clancy.exe adapter` capability checks (`caps=missing`),
+    // so GTX 16xx Turing GPUs (Mesh Shaders Tier 1 + SM 6.6 + Barycentrics) run out of the box.
     let (w, h, hz) = screen();
     let (ram, _) = memory();
     let driver = driver_of(&gpu);
@@ -1092,11 +1112,11 @@ pub const PS5_PRO_KEY: &str = "ps5_pro_options";
 pub type Choices = Vec<(&'static str, String)>;
 
 /// The upscaler in `mode` by the card's maker, for what the launcher picks by itself (a profile,
-/// the suggestion, a first start): DLSS on an NVIDIA RTX card; the game's own on another NVIDIA
-/// card (a GTX has no DLSS, and FSR is never offered on an NVIDIA card); FSR on any other.
+/// the suggestion, a first start): DLSS on an NVIDIA RTX card; FSR on NVIDIA GTX, AMD, Intel and
+/// other cards; the game's own only on legacy non-RTX/non-GTX NVIDIA cards.
 pub fn card_upscaler(gpu: &str, mode: &str) -> String {
     let g = gpu.to_ascii_uppercase();
-    if !g.contains("NVIDIA") {
+    if !g.contains("NVIDIA") || is_nvidia_gtx(gpu) {
         format!("fsr {mode}")
     } else if g.contains("RTX") {
         format!("dlss {mode}")
@@ -1174,7 +1194,13 @@ pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
             (*s, w.parse().unwrap_or(0), h.parse().unwrap_or(0))
         })
         .collect();
-    let res = if few && hw.screen_h > 1080 {
+    let gtx_4gb = is_nvidia_gtx(&hw.gpu) && hw.vram_gb > 0.0 && hw.vram_gb < 4.5;
+    let gtx_6gb = is_nvidia_gtx(&hw.gpu) && hw.vram_gb >= 4.5 && hw.vram_gb < 7.0;
+    let res = if gtx_4gb && hw.screen_h > 720 {
+        // 4 GB GTX cards (e.g. GTX 1650 / 1650 SUPER): 720p output saves ~300 MiB of RTs/swapchain
+        // so the game stays inside the ~3.1 GiB WDDM budget without PCIe VRAM thrashing.
+        "1280x720".to_owned()
+    } else if few && hw.screen_h > 1080 {
         // A screen taller than 1080 is given 1080 lines: 1440p takes 70 to 115 MB more of the
         // alias pool than 1080p at the same render size, and the upscaler's context and the swap
         // chain, outside the pool, grow with the output as well. The largest listed size of up to
@@ -1237,6 +1263,13 @@ pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
     if few && matches!(upscaler.as_str(), "fsr native" | "fsr ultra quality" | "fsr quality") {
         upscaler = "fsr balanced".to_owned();
     }
+    // Clancy for GTX: 4 GB at 720p looks best with FSR Quality (854x480 internal), while 6 GB at
+    // 1080p uses FSR Balanced (1114x626 internal) to preserve crisp 1080p presentation.
+    if gtx_4gb {
+        upscaler = "fsr quality".to_owned();
+    } else if gtx_6gb && h >= 1080 {
+        upscaler = "fsr balanced".to_owned();
+    }
     // The table's mode by the card's maker ([`card_upscaler`]): never FSR on an NVIDIA card.
     let upscaler_is_dlss = card_upscaler(&hw.gpu, "").starts_with("dlss");
     if let Some(mode) = upscaler.strip_prefix("fsr ") {
@@ -1265,9 +1298,11 @@ pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
         ("stream_budget", "default".to_owned()),
         ("texture_upgrades", upgrades.to_owned()),
     ];
-    // Frame generation off under 10 GB (2.0; under 9 GB until 1.9): it leaves the alias pool as it
-    // is, but its context and surfaces sit outside the pools, an estimated 100 to 250 MB.
-    if few {
+    // Frame generation off under 10 GB on upstream cards, except GTX 16xx (4 GB & 6 GB) where
+    // FSR FG 2x adds minimal VRAM at 720p/1080p and doubles perceived smoothness (30 -> 60 FPS).
+    if gtx_4gb || gtx_6gb {
+        out.push(("frame_generation", "fsr 2x".to_owned()));
+    } else if few {
         out.push(("frame_generation", "off".to_owned()));
     }
     // The upscaler's sharpening at 0.5 on every card: its default since 2.0 (0.2 before, when this
@@ -1643,12 +1678,12 @@ mod tests {
         assert!(all.len() == PS5_PRO.len() && all.iter().all(|(_, v)| v == "default"));
     }
 
-    /// Nothing the launcher picks by itself gives FSR to an NVIDIA card: the suggestion and every
-    /// profile on a GTX 1660 and a GTX 1080 take the game's own, on an RTX 3060 DLSS.
+    /// Clancy for GTX: NVIDIA GTX cards receive FSR upscaling across recommendations and profiles,
+    /// RTX cards receive DLSS, and legacy non-RTX/non-GTX NVIDIA cards keep the game's own TAA.
     #[test]
     fn no_choice_of_the_launchers_gives_fsr_to_an_nvidia_card() {
-        for (gpu, want) in [("NVIDIA GeForce GTX 1660 SUPER", "game taa"), ("NVIDIA GeForce GTX 1080", "game taa"), ("NVIDIA GeForce RTX 3060", "dlss ")] {
-            for (vram, h) in [(6.0, 1080), (8.0, 1440), (12.0, 2160)] {
+        for (gpu, want) in [("NVIDIA GeForce GTX 1660 SUPER", "fsr "), ("NVIDIA GeForce GTX 1650 SUPER", "fsr "), ("NVIDIA GeForce RTX 3060", "dlss ")] {
+            for (vram, h) in [(4.0, 1080), (6.0, 1080), (8.0, 1440), (12.0, 2160)] {
                 let pc = hw(gpu, vram, h * 16 / 9, h, 60);
                 let up = |c: &Choices| c.iter().find(|(k, _)| *k == "upscaler").map(|(_, v)| v.clone()).unwrap();
                 let reco = up(&recommendation(&pc));
@@ -1661,6 +1696,7 @@ mod tests {
         }
         assert_eq!(card_upscaler("AMD Radeon RX 7800 XT", "quality"), "fsr quality");
         assert_eq!(card_upscaler("Intel(R) Arc(TM) B580 Graphics", "balanced"), "fsr balanced");
+        assert_eq!(card_upscaler("NVIDIA GeForce GTX 1650 SUPER", "quality"), "fsr quality");
         assert_eq!(card_upscaler("NVIDIA RTX A5000", "quality"), "dlss quality");
         assert_eq!(card_upscaler("NVIDIA Quadro P4000", "quality"), "game taa");
     }
@@ -1865,8 +1901,13 @@ mod tests {
         assert_eq!(up("NVIDIA GeForce RTX 4090", 24.0, 3840, 2160), "dlss balanced");
         assert_eq!(up("AMD Radeon RX 6600", 8.0, 1280, 720), "fsr balanced");
         assert_eq!(up("AMD Radeon RX 6600", 12.0, 1280, 720), "fsr ultra quality");
-        // Never FSR on an NVIDIA card: the game's own on a GTX.
-        assert_eq!(up("NVIDIA GeForce GTX 1660", 6.0, 1920, 1080), "game taa");
+        // Clancy for GTX: 6 GB GTX 1660 gets FSR Balanced at 1080p, 4 GB GTX 1650 SUPER gets 720p FSR Quality + FSR 2x.
+        assert_eq!(up("NVIDIA GeForce GTX 1660", 6.0, 1920, 1080), "fsr balanced");
+        let gtx4 = recommendation(&hw("NVIDIA GeForce GTX 1650 SUPER", 3.84, 1920, 1080, 60));
+        assert_eq!(pick(&gtx4, "resolution").as_deref(), Some("1280x720"));
+        assert_eq!(pick(&gtx4, "upscaler").as_deref(), Some("fsr quality"));
+        assert_eq!(pick(&gtx4, "frame_generation").as_deref(), Some("fsr 2x"));
+        assert_eq!(pick(&gtx4, "texture_detail").as_deref(), Some("2 levels down"));
         // 30 (2.0) on every card and screen: raising it is the player's.
         let rate = |g: &str, v: f64, hz: u32| recommendation(&hw(g, v, 1920, 1080, hz))[2].1.clone();
         assert_eq!(rate("NVIDIA GeForce RTX 3060", 12.0, 144), "30");

@@ -148,13 +148,13 @@ impl App {
         const MARK_GAP: f32 = 12.0;
         let axis = rect.center().x.round() + 1.0;
         let size = |ui: &egui::Ui, text: &str, font: FontId| ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, c::TEXT).size());
-        let name_w = size(ui, "CLANCY", cond(21.0)).x;
+        let name_w = size(ui, "CLANCY GTX", cond(21.0)).x;
         let mark = Rect::from_min_size(pos2((axis - (MARK.x + MARK_GAP + name_w) / 2.0).round(), rect.top() + 26.0), MARK);
         super::brand::paint_mark(ui.painter(), mark);
-        paint_text(ui, pos2(mark.right() + MARK_GAP, mark.center().y), Align2::LEFT_CENTER, "CLANCY", cond(21.0), c::TEXT);
+        paint_text(ui, pos2(mark.right() + MARK_GAP, mark.center().y), Align2::LEFT_CENTER, "CLANCY GTX", cond(21.0), c::TEXT);
         // Portuguese to its own, English to everyone else.
         let tiny = FontId::new(pt(8.0), small().family);
-        let made = if self.lang == Lang::Pt { "Feito no Brasil" } else { "Made in Brazil" };
+        let made = if self.lang == Lang::Pt { "Fork GTX 4/6GB" } else { "GTX 4/6GB Fork" };
         let made = paint_text(ui, pos2(axis, mark.bottom() + 8.0), Align2::CENTER_TOP, &format!("v{}  \u{b7}  {made}", self.root.version), tiny.clone(), c::SUB);
         let [by, author, on] = ["by ", paths::AUTHOR, " on X"].map(|t| size(ui, t, tiny.clone()));
         let left = (axis - (by.x + author.x + on.x) / 2.0).round();

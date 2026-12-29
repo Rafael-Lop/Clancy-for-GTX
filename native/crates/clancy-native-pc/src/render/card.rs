@@ -152,8 +152,45 @@ pub(super) fn memory_used() -> Option<[u64; 2]> {
     memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL).map(|[used, room]| [used, super::limit::of(room)])
 }
 
+/// VRAM capacity tier for Clancy for GTX memory tuning.
+/// Cards above 6.5 GiB stay on [`VramTier::Standard`] with untouched upstream behavior.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VramTier {
+    /// <= 4.5 GiB dedicated VRAM (e.g. GTX 1650 / 1650 SUPER 4 GB).
+    Small4Gb,
+    /// 4.5..=6.5 GiB dedicated VRAM (e.g. GTX 1660 / 1660 SUPER / 1660 Ti 6 GB).
+    Medium6Gb,
+    /// > 6.5 GiB dedicated VRAM (or unknown / unit tests).
+    Standard,
+}
+
+pub(crate) fn tier_for(bytes: u64) -> VramTier {
+    if bytes == 0 {
+        VramTier::Standard
+    } else if bytes <= (4608 << 20) {
+        VramTier::Small4Gb
+    } else if bytes <= (6656 << 20) {
+        VramTier::Medium6Gb
+    } else {
+        VramTier::Standard
+    }
+}
+
+/// Active VRAM tier of the renderer's GPU (`Standard` before device creation / in unit tests).
+pub(crate) fn tier() -> VramTier {
+    get().map_or(VramTier::Standard, |c| tier_for(c.memory))
+}
+
 /// So much of what Windows gives us is left free, or the card's memory is short.
 const SHORT: u64 = 768 << 20;
+
+fn short_margin() -> u64 {
+    match tier() {
+        VramTier::Small4Gb => 320 << 20,
+        VramTier::Medium6Gb => 512 << 20,
+        VramTier::Standard => SHORT,
+    }
+}
 static IS_SHORT: AtomicBool = AtomicBool::new(false);
 
 /// Until when it counts as short whatever Windows says: memory was refused ([`again`]).
@@ -162,7 +199,7 @@ static REFUSED: Mutex<Option<Instant>> = Mutex::new(None);
 /// A frame ended: whether the card's memory is short is looked at anew.
 pub(super) fn look() {
     let refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|until| Instant::now() < until);
-    IS_SHORT.store(refused || memory_used().is_some_and(|[used, room]| used + SHORT > room), Relaxed);
+    IS_SHORT.store(refused || memory_used().is_some_and(|[used, room]| used + short_margin() > room), Relaxed);
 }
 
 /// Makes something that takes memory of the card's. If there is none to be had, `give` gives back what nobody uses and it is tried once more; all
@@ -451,7 +488,8 @@ pub(super) fn make() -> Result<(), String> {
                     .map_err(err("the queue for graphics"))?,
             }
         };
-        tracing::info!("PC renderer: the card: {name}, {} MiB, driver {version}; {can:x?}", said.DedicatedVideoMemory >> 20);
+        let vram_tier = tier_for(said.DedicatedVideoMemory as u64);
+        tracing::info!("PC renderer: the card: {name}, {} MiB ({vram_tier:?}), driver {version}; {can:x?}", said.DedicatedVideoMemory >> 20);
         renewed::drawn_with(said.VendorId, crate::panels::on_wine());
         if let Some(kind) = *RADEON.get_or_init(|| Radeon::of(said.VendorId, said.DeviceId)) {
             tracing::info!("PC renderer: one of AMD's cards ({kind:?}, {:#06x}): made for with the care its driver wants", said.DeviceId);

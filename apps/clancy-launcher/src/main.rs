@@ -120,7 +120,7 @@ fn main() -> eframe::Result<()> {
             viewport: eframe::egui::ViewportBuilder::default()
                 .with_inner_size([940.0, 720.0])
                 .with_min_inner_size([760.0, 540.0])
-                .with_title("Clancy")
+                .with_title("Clancy for GTX")
                 .with_icon(std::sync::Arc::new(ui::window_icon())),
             centered: true,
             renderer,
@@ -138,7 +138,7 @@ fn main() -> eframe::Result<()> {
         // the first frame was drawn: after it, a panic or an error is the launcher's own, and goes
         // as it went before (the crash log, the process closed), with nothing tried again.
         let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eframe::run_native(
-            "Clancy",
+            "Clancy for GTX",
             options,
             Box::new(move |cc| {
                 let mut app = ui::App::new(root, lang, page);
@@ -270,7 +270,7 @@ fn get_deps(root: &paths::Root) -> i32 {
         return 1;
     };
     let mut sets = vec![deps::Set::Agility, deps::Set::Fsr];
-    if system::has_nvidia() {
+    if system::has_nvidia_rtx() {
         sets.push(deps::Set::Dlss);
     }
     let progress: update::Progress = std::sync::Arc::new(std::sync::Mutex::new(String::new()));

@@ -196,6 +196,9 @@ impl Pending {
             if self.changes[i].range == c.range {
                 debug_assert_eq!(self.changes[i].to, c.from);
                 self.changes[i].to = c.to;
+                if self.changes[i].twins == [0, 0] {
+                    self.changes[i].twins = c.twins;
+                }
                 if self.changes[i].from == c.to {
                     self.changes.swap_remove(i);
                     return true;
@@ -276,7 +279,7 @@ fn hand_over(list: &ID3D12GraphicsCommandList7, c: &Change) {
 impl Change {
     /// It hands the texels to the twins or back.
     fn hands_over(&self) -> bool {
-        self.twins[0] != 0 && (self.from == Layout::Written) != (self.to == Layout::Written)
+        (self.twins[0] != 0 || self.twins[1] != 0) && (self.from == Layout::Written) != (self.to == Layout::Written)
     }
 
     /// The part it is of, of a texture with twins.
@@ -332,7 +335,14 @@ impl Tracker {
     fn turn(pending: &mut Pending, memory: &mut bool, state: &mut State, range: Range, to: impl Fn(&[Layout], usize) -> Layout) {
         let [mips, slices, _] = shape(&state.tex);
         let resource = windows::core::Interface::as_raw(&state.tex.resource) as usize;
-        let twins = state.tex.twins.each_ref().map(|t| t.as_ref().map_or(0, |t| windows::core::Interface::as_raw(t) as usize));
+        // Clancy for GTX: only materialize lazy depth UAV twins when a transition actually enters or leaves Layout::Written!
+        let get_twins = |from: Layout, target: Layout| -> [usize; 2] {
+            if state.tex.has_twins && (from == Layout::Written || target == Layout::Written) {
+                [0u32, 1u32].map(|plane| state.tex.twin(plane).map_or(0, |t| windows::core::Interface::as_raw(t) as usize))
+            } else {
+                [0, 0]
+            }
+        };
         let of = [mips, slices];
         let mut each = range.each(mips, slices);
         let Some(first) = each.next() else { return };
@@ -342,6 +352,7 @@ impl Tracker {
         if alike {
             if from != target {
                 let whole = range == Range::whole(&state.tex);
+                let twins = get_twins(from, target);
                 *memory |= pending.push(Change { resource, twins, of, from, to: target, range: (!whole).then_some(range) });
                 range.each(mips, slices).for_each(|i| state.now[i] = target);
             }
@@ -350,6 +361,7 @@ impl Tracker {
         for i in range.each(mips, slices) {
             let (from, to) = (state.now[i], to(&state.want, i));
             if from != to {
+                let twins = get_twins(from, to);
                 *memory |= pending.push(Change { resource, twins, of, from, to, range: Some(Range::one(i as u32, mips, slices)) });
                 state.now[i] = to;
             }
@@ -710,7 +722,7 @@ mod tests {
         let device = &gpu.device;
         let textures = Textures::new(device).expect("textures");
         let tex = texture(&textures, 1, 3, 53, DEPTH | UNORDERED);
-        let twin = tex.twins[0].clone().expect("one for shaders to write");
+        let twin = tex.twin(0).cloned().expect("one for shaders to write");
         let bytes = crate::render::testgpu::committed(device, D3D12_HEAP_TYPE_DEFAULT, 6 * SLICE, D3D12_RESOURCE_FLAG_NONE);
         let texels: Vec<u8> = (0..3 * SLICE / 2).flat_map(|i| ((i * 37 + 11) as u16).to_le_bytes()).collect();
         gpu.write_buffer(&bytes, 0, &texels);

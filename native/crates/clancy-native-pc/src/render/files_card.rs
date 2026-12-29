@@ -49,6 +49,54 @@ const STEADY: Duration = Duration::from_secs(10);
 const SHORT: u64 = 768 << 20;
 /// Textures beside the card come back when there is room for them and so much more.
 const COMFORT: i64 = 512 << 20;
+
+fn heap_sizes() -> [u64; 2] {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb => [2 << 20, 8 << 20],
+        super::card::VramTier::Medium6Gb => [4 << 20, 12 << 20],
+        super::card::VramTier::Standard => HEAP,
+    }
+}
+
+fn kept_duration() -> Duration {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb => Duration::from_secs(2),
+        super::card::VramTier::Medium6Gb => Duration::from_secs(3),
+        super::card::VramTier::Standard => KEPT,
+    }
+}
+
+fn outside_min() -> u64 {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb => 96 << 20,
+        super::card::VramTier::Medium6Gb => 128 << 20,
+        super::card::VramTier::Standard => OUTSIDE,
+    }
+}
+
+fn room_min() -> u64 {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb => 192 << 20,
+        super::card::VramTier::Medium6Gb => 256 << 20,
+        super::card::VramTier::Standard => ROOM,
+    }
+}
+
+fn short_margin() -> u64 {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb => 320 << 20,
+        super::card::VramTier::Medium6Gb => 512 << 20,
+        super::card::VramTier::Standard => SHORT,
+    }
+}
+
+fn comfort_margin() -> i64 {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb => 192 << 20,
+        super::card::VramTier::Medium6Gb => 320 << 20,
+        super::card::VramTier::Standard => COMFORT,
+    }
+}
 /// Rows are laid out in buffers of so many bytes, of which there are so many while the card is busy with some.
 const CHUNK: u64 = 16 << 20;
 const CHUNKS: usize = 16;
@@ -359,7 +407,7 @@ impl Tex {
             // SAFETY: a plain query.
             (unsafe { device.GetResourceAllocationInfo2(0, 1, &desc, None) }, desc)
         };
-        let small = (self.finest <= STEP[1]).then(|| ask(STEP[0])).filter(|(i, _)| i.Alignment == STEP[0] && i.SizeInBytes < HEAP[0]);
+        let small = (self.finest <= STEP[1]).then(|| ask(STEP[0])).filter(|(i, _)| i.Alignment == STEP[0] && i.SizeInBytes < heap_sizes()[0]);
         let kind = usize::from(small.is_none());
         let (info, desc) = small.unwrap_or_else(|| ask(0));
         if info.SizeInBytes == u64::MAX {
@@ -797,7 +845,7 @@ impl Card {
     /// A stretch of a heap of this kind for a texture, and the heap. (`since`: one on the card that is no older.)
     fn take(&self, kind: usize, bytes: u64, of: &Weak<Tex>, since: Option<Instant>) -> Result<(ID3D12Heap, Place), String> {
         let bytes = bytes.max(1).next_multiple_of(STEP[kind]);
-        let size = HEAP[kind].max(bytes);
+        let size = heap_sizes()[kind].max(bytes);
         let mut heaps = lock(&self.heaps);
         // (What is free on the card costs nothing more. What is beside it is for when no more is to be had there.)
         let full = since.is_none() && limit::beside() && self.left.load(Relaxed) < size as i64;
@@ -908,16 +956,17 @@ impl Card {
                 busy |= closing > 0;
                 continue;
             }
+            let heap_sz = heap_sizes()[kind];
             if closing == 0
-                && let Some(from) = turns(limit::beside(), self.left.load(Relaxed), limit::comfort(COMFORT), HEAP[kind])
-                && (from || limit::ordinary_has(HEAP[kind]))
-                && let Some(h) = heaps.iter_mut().flatten().filter(|h| h.beside == from && rested(h) && h.bytes == HEAP[kind]).min_by_key(|h| h.used)
+                && let Some(from) = turns(limit::beside(), self.left.load(Relaxed), limit::comfort(comfort_margin()), heap_sz)
+                && (from || limit::ordinary_has(heap_sz))
+                && let Some(h) = heaps.iter_mut().flatten().filter(|h| h.beside == from && rested(h) && h.bytes == heap_sz).min_by_key(|h| h.used)
             {
                 h.closing = Some(Instant::now());
                 moves.extend(h.of.values().cloned());
                 continue;
             }
-            if closing >= if short { 3 } else { 1 } || free < (2 * HEAP[kind]).max(all / if short { 16 } else { 8 }) {
+            if closing >= if short { 3 } else { 1 } || free < (2 * heap_sz).max(all / if short { 16 } else { 8 }) {
                 continue;
             }
             // (Some is lost where the others have it in short stretches.)
@@ -949,7 +998,7 @@ impl Card {
             return;
         }
         let mut back = lock(&self.back);
-        let wanted = |stayed: u64| outside >= stayed + OUTSIDE && used + ROOM <= room;
+        let wanted = |stayed: u64| outside >= stayed + outside_min() && used + room_min() <= room;
         let (now, stayed) = *back;
         *back = match now {
             Back::No if wanted(stayed) => (Back::Wanted(Instant::now()), stayed),
@@ -1011,7 +1060,7 @@ impl Card {
         // SAFETY: a plain query into our own structure.
         unsafe { self.adapter.as_ref()?.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.ok()?;
         let (room, used) = (limit::of(info.Budget), info.CurrentUsage);
-        self.short.store(used + SHORT > room, Relaxed);
+        self.short.store(used + short_margin() > room, Relaxed);
         lock(&self.fullness).look([used, room]);
         self.left.store(limit::left_for_files([used, room]), Relaxed);
         Some((room, used))
@@ -1947,8 +1996,9 @@ impl Worker {
         let mut gone = Vec::new();
         if !card.keep_heaps.load(Relaxed) {
             let short = card.short.load(Relaxed);
+            let kept = kept_duration();
             for h in lock(&card.heaps).iter_mut().flatten() {
-                if h.as_ref().is_some_and(|h| h.empty.is_some_and(|e| short || h.closing.is_some() || e.elapsed() >= KEPT)) {
+                if h.as_ref().is_some_and(|h| h.empty.is_some_and(|e| short || h.closing.is_some() || e.elapsed() >= kept)) {
                     card.counts.emptied.fetch_add(u64::from(h.as_ref().is_some_and(|h| h.closing.is_some())), Relaxed);
                     gone.extend(h.take());
                 }

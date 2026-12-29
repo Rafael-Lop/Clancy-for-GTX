@@ -552,7 +552,7 @@ mod tests {
         assert_eq!(version_of("v2026.12.06.1"), None);
         assert!(version_of("v1.5.6").unwrap() > version_of("1.5.5").unwrap());
         let r = release_of_tag("v1.5.6").unwrap();
-        assert_eq!(r.zip_url(), "https://github.com/ka1qux/clancy-larp/releases/download/v1.5.6/Clancy-1.5.6.zip");
+        assert_eq!(r.zip_url(), "https://github.com/Rafael-Lop/Clancy-for-GTX/releases/download/v1.5.6/Clancy-1.5.6.zip");
         assert_eq!(tag_in_json(r#"{"url":"x","tag_name": "v1.5.6","name":"y"}"#).as_deref(), Some("v1.5.6"));
     }
 }

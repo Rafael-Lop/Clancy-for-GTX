@@ -431,13 +431,14 @@ impl App {
             return None;
         }
         // What the upscaler runs by: asked only by the rows that depend on it (files looked for).
+        let rtx = self.uses_rtx();
         let (fsr, dlss) = if matches!(setting, "upscaler" | "sharpening" | "frame_generation") {
             let layer = self.root.layer.as_ref();
-            (play::has_fsr(layer), play::dlss_answers(layer, self.has_nvidia))
+            (play::has_fsr(layer), play::dlss_answers(layer, rtx))
         } else {
             (false, false)
         };
-        Some(RowCost { words, cat, s: &self.s, fsr, dlss, nvidia: self.has_nvidia })
+        Some(RowCost { words, cat, s: &self.s, fsr, dlss, nvidia: rtx })
     }
 }
 

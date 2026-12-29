@@ -18,6 +18,38 @@ const FREE: u64 = 512 << 20;
 /// So much of the PC's memory, and of what Windows can promise of it, is left to others.
 const OTHERS: u64 = 2 << 30;
 
+fn free_margin() -> u64 {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb => 192 << 20,
+        super::card::VramTier::Medium6Gb => 320 << 20,
+        super::card::VramTier::Standard => FREE,
+    }
+}
+
+fn roomy_margin() -> u64 {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb => 320 << 20,
+        super::card::VramTier::Medium6Gb => 512 << 20,
+        super::card::VramTier::Standard => ROOMY,
+    }
+}
+
+fn close_margin() -> u64 {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb => 128 << 20,
+        super::card::VramTier::Medium6Gb => 192 << 20,
+        super::card::VramTier::Standard => CLOSE,
+    }
+}
+
+fn comfort_close() -> i64 {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb => 64 << 20,
+        super::card::VramTier::Medium6Gb => 96 << 20,
+        super::card::VramTier::Standard => COMFORT_CLOSE,
+    }
+}
+
 /// The game is to stay under so many MiB of the card's memory; none: under what Windows gives it. Counts at once.
 pub(crate) fn set_most(mib: Option<u64>) {
     let bytes = mib.unwrap_or(0) << 20;
@@ -68,7 +100,7 @@ pub(super) fn comfort(asked: i64) -> i64 {
 }
 
 fn comfort_by(most: i64, asked: bool, over: bool) -> i64 {
-    if over && !asked { COMFORT_CLOSE } else { most }
+    if over && !asked { comfort_close() } else { most }
 }
 
 /// Since when the card has been too full, or roomy again.
@@ -81,7 +113,7 @@ pub(super) struct Fullness {
 impl Fullness {
     /// `used` bytes of a limit of `room`, now. Whether textures are to go beside the card.
     fn step(&mut self, [used, room]: [u64; 2], now: Instant) -> bool {
-        let (turns, lasts) = if self.over { (used + ROOMY <= room, ROOMY_LASTS) } else { (used > room, LASTS) };
+        let (turns, lasts) = if self.over { (used + roomy_margin() <= room, ROOMY_LASTS) } else { (used > room, LASTS) };
         if !turns {
             self.since = None;
         } else if now.saturating_duration_since(*self.since.get_or_insert(now)) >= lasts {
@@ -114,7 +146,7 @@ pub(crate) fn of(bytes: u64) -> u64 {
 
 /// What is left until textures go beside the card (below nought: what is over), with `used` bytes of a limit of `room`.
 pub(super) fn left([used, room]: [u64; 2]) -> i64 {
-    let line = room.saturating_sub((room / 10).max(FREE));
+    let line = room.saturating_sub((room / 10).max(free_margin()));
     line as i64 - used as i64
 }
 
@@ -124,7 +156,7 @@ pub(super) fn left_for_files(memory: [u64; 2]) -> i64 {
 }
 
 fn left_by([used, room]: [u64; 2], behind: u64, asked: bool, over: bool) -> i64 {
-    if over && !asked { room.saturating_sub(CLOSE.saturating_sub(behind).max(CLOSEST)) as i64 - used as i64 } else { left([used, room]) }
+    if over && !asked { room.saturating_sub(close_margin().saturating_sub(behind).max(CLOSEST)) as i64 - used as i64 } else { left([used, room]) }
 }
 
 /// Memory of the PC's own that only the card uses.

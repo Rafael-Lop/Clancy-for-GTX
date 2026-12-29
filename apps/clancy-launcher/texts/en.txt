@@ -949,6 +949,7 @@ upscaler_note = Native: anti-aliasing only. %: the render size per side
 upscaling_note = Upscaling renders below the output size: faster, a little softer.
 v_1down = 1 level lower
 v_2down = 2 levels lower
+v_3down = 3 levels lower
 v_auto = Automatic
 v_borderless = Borderless
 v_default = Default

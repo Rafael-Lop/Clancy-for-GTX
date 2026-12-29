@@ -110,3 +110,9 @@ inherits = "release"
 # release build stays where it is.
 [profile.pgo-gen]
 inherits = "release"
+
+# Fast development iteration profile (thin LTO, parallel codegen): ~1-2 min builds.
+[profile.fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 16

@@ -358,6 +358,8 @@ pub struct App {
     s: Settings,
     saved: Settings,
     has_nvidia: bool,
+    /// True when the PC has an NVIDIA GTX card with no RTX card (detected synchronously at startup).
+    has_gtx_only: bool,
     hw: Option<Hardware>,
     hw_rx: Option<Receiver<Hardware>>,
     page: usize,
@@ -922,6 +924,7 @@ impl App {
             let _ = tx.send(system::hardware(layer.as_ref()));
         });
         let mut app = App::with(root, lang_arg, page_arg, Some(rx), system::has_nvidia());
+        app.has_gtx_only = app.has_nvidia && !system::has_nvidia_rtx();
         app.take_f10_changes();
         app.load_caps();
         app.load_shader_key();
@@ -967,6 +970,7 @@ impl App {
             s,
             lang,
             has_nvidia,
+            has_gtx_only: false,
             hw: None,
             hw_rx,
             page,
@@ -1183,10 +1187,21 @@ impl App {
         }
     }
 
+    /// Whether DLSS/Streamline apply to this card (NVIDIA RTX only; GTX 16xx uses FSR/XeSS).
+    pub(super) fn uses_rtx(&self) -> bool {
+        if !self.has_nvidia {
+            return false;
+        }
+        match &self.hw {
+            Some(hw) if !hw.gpu.is_empty() && hw.gpu != "?" => !hw.gtx && !system::is_nvidia_gtx(&hw.gpu),
+            _ => !self.has_gtx_only,
+        }
+    }
+
     /// The DLLs this folder is offered at once ([`deps_bundle`]).
     fn missing_sets(&self) -> Vec<deps::Set> {
         let l = self.root.layer.as_ref();
-        deps_bundle(play::has_agility(l), play::has_fsr(l), play::has_xess(l), play::has_dlss_all(l), self.has_nvidia)
+        deps_bundle(play::has_agility(l), play::has_fsr(l), play::has_xess(l), play::has_dlss_all(l), self.uses_rtx())
     }
 
     /// A row's or a block's fix, done.
@@ -1244,7 +1259,7 @@ impl App {
     /// where the launcher's pages offer the value, so that they show what the game will use.
     fn take_f10_changes(&mut self) {
         let Some(layer) = self.root.layer.clone() else { return };
-        let dlss = self.has_nvidia && play::has_dlss(Some(&layer));
+        let dlss = self.uses_rtx() && play::has_dlss(Some(&layer));
         for (key, value) in play::f10_changes_of(&layer, self.s.get("game_dir"), dlss) {
             let (values, _) = self.choices(key);
             let offered = if values.is_empty() { value == "on" || value == "off" } else { values.contains(&value) };
@@ -2183,7 +2198,7 @@ impl App {
             self.say(self.t("m_no_zip"), Kind::Warning);
         }
         let hw = self.hw.clone().unwrap_or_else(|| system::hardware(Some(&layer)));
-        let stack = play::stack_of(&self.s, Some(&layer), self.has_nvidia, &services::play_log(&layer));
+        let stack = play::stack_of(&self.s, Some(&layer), self.uses_rtx(), &services::play_log(&layer));
         let url = services::report_url(crash, &hw.gpu, hw.vram_gb, hw.ram_gb, &stack, when, zip.as_deref());
         paths::open(&url);
     }
@@ -2555,15 +2570,15 @@ impl App {
             "bench_scene" => vec![("default".into(), t("v_scene_default")), ("save".into(), t("v_scene_save"))],
             "upscaler" => {
                 let mut v = Vec::new();
-                if self.has_nvidia {
+                let rtx = self.uses_rtx();
+                if rtx {
                     for m in ["native", "ultra quality", "quality", "balanced", "performance", "ultra performance"] {
                         let key = format!("v_dlss_{}", m.replace(' ', "_"));
                         v.push((format!("dlss {m}"), self.t(&key).to_owned()));
                     }
                 }
-                // FSR is never offered on an NVIDIA card: only its RTX cards are supported, and
-                // DLSS is theirs (a choice of FSR made before runs as DLSS, `play::menu_choices`).
-                if !self.has_nvidia {
+                // FSR 3.1 is offered on AMD, Intel, and NVIDIA GTX cards (Clancy for GTX).
+                if !rtx {
                     for m in ["native", "ultra quality", "quality", "balanced", "performance", "ultra performance"] {
                         let key = format!("v_fsr_{}", m.replace(' ', "_"));
                         v.push((format!("fsr {m}"), self.t(&key).to_owned()));
@@ -2597,8 +2612,9 @@ impl App {
             "fg_backend" => vec![("ngx".into(), t("v_fg_clancy")), ("streamline".into(), "NVIDIA Streamline".into())],
             "frame_generation" => {
                 let mut v = vec![("off".to_owned(), t("v_off_f"))];
-                // FSR's frame generation not on an NVIDIA card either (off there, `play::menu_choices`).
-                if !self.has_nvidia {
+                let uses_rtx = self.uses_rtx();
+                // FSR 2x frame generation is offered on AMD, Intel, and NVIDIA GTX cards.
+                if !uses_rtx {
                     v.push(("fsr 2x".to_owned(), "FSR 2×".to_owned()));
                 }
                 v.extend([
@@ -2609,8 +2625,8 @@ impl App {
                 // On RTX 40 and 50 cards NVIDIA's own frame generation is the recommended one (it
                 // runs on their hardware); Intel XeSS on every other card (1.7.2).
                 let rtx = self.hw.as_ref().and_then(|h| system::rtx_series(&h.gpu)).unwrap_or(0);
-                let dlss_first = self.has_nvidia && rtx >= 4;
-                if self.has_nvidia {
+                let dlss_first = uses_rtx && rtx >= 4;
+                if uses_rtx {
                     // 3x and 4x: NVIDIA's multi frame generation, RTX 50 cards' own (the driver's
                     // DLSSG.MultiFrameCountMax; the layer keeps to it on any other card).
                     let most: &[&str] = if rtx >= 5 { &["2", "3", "4"] } else { &["2"] };
@@ -2635,7 +2651,12 @@ impl App {
                 }
                 v
             }
-            "texture_detail" => vec![("full".into(), t("v_full")), ("1 level down".into(), t("v_1down")), ("2 levels down".into(), t("v_2down"))],
+            "texture_detail" => vec![
+                ("full".into(), t("v_full")),
+                ("1 level down".into(), t("v_1down")),
+                ("2 levels down".into(), t("v_2down")),
+                ("3 levels down".into(), t("v_3down")),
+            ],
             "stream_budget" => std::iter::once(("default".to_owned(), t("v_default")))
                 .chain(["3977", "3500", "3000", "2800", "2500", "2200"].iter().map(|v| ((*v).to_owned(), format!("{v} MB"))))
                 .collect(),
@@ -3892,6 +3913,7 @@ impl App {
                 dlssint8::warm(dlssint8::folder(layer));
             }
             first_upscaler(&mut self.s, &hw.gpu);
+            self.has_gtx_only = hw.gtx || system::is_nvidia_gtx(&hw.gpu);
             self.hw = Some(hw);
             self.hw_rx = None;
             self.fill_prepared_driver();
@@ -5276,7 +5298,7 @@ mod tests {
         std::fs::create_dir_all(bin.join("dlss")).unwrap();
         std::fs::write(bin.join("dlss").join("nvngx_dlss.dll"), b"x").unwrap();
         let own = app.t("xess_own_aa").to_owned();
-        for (gpu, want) in [("AMD Radeon RX 7800 XT", "FSR"), ("NVIDIA GeForce RTX 4070", "DLSS"), ("Intel(R) Arc(TM) B580 Graphics", own.as_str()), ("NVIDIA GeForce GTX 1660", own.as_str())] {
+        for (gpu, want) in [("AMD Radeon RX 7800 XT", "FSR"), ("NVIDIA GeForce RTX 4070", "DLSS"), ("Intel(R) Arc(TM) B580 Graphics", own.as_str()), ("NVIDIA GeForce GTX 1660", "FSR")] {
             app.hw = Some(card(gpu, 12.0, 2560, 1440));
             assert_eq!(app.runtime_fallback(), want, "{gpu}");
         }
@@ -5369,7 +5391,7 @@ mod tests {
             s.get("upscaler").to_owned()
         };
         assert_eq!(first("NVIDIA GeForce RTX 3060", None, false), "dlss native");
-        assert_eq!(first("NVIDIA GeForce GTX 1660 SUPER", None, false), "game taa");
+        assert_eq!(first("NVIDIA GeForce GTX 1660 SUPER", None, false), "fsr native");
         assert_eq!(first("AMD Radeon RX 7800 XT", None, false), "fsr native");
         assert_eq!(first("NVIDIA GeForce RTX 3060", Some("fsr quality"), false), "fsr quality");
         assert_eq!(first("NVIDIA GeForce RTX 3060", None, true), "fsr native");

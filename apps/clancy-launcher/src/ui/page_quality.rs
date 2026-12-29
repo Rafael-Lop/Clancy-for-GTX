@@ -109,19 +109,19 @@ impl App {
     /// its files are.
     fn makers_fallback(&self) -> String {
         let layer = self.root.layer.as_ref();
-        let by = if self.has_nvidia { play::dlss_answers(layer, true).then_some("DLSS") } else { play::has_fsr(layer).then_some("FSR") };
+        let by = if self.uses_rtx() { play::dlss_answers(layer, true).then_some("DLSS") } else { play::has_fsr(layer).then_some("FSR") };
         by.map_or_else(|| self.t("xess_own_aa").to_owned(), str::to_owned)
     }
 
     /// What upscaled where Intel's refused the card or did not load, as the runtime falls back, by the
-    /// game's card (`hw.gpu`): FSR on an AMD card, DLSS on an NVIDIA RTX, each where its files are;
-    /// else (an Intel card, a GTX) the game's own anti-aliasing.
+    /// game's card (`hw.gpu`): FSR on AMD or NVIDIA GTX, DLSS on an NVIDIA RTX, each where its files are;
+    /// else (an Intel card) the game's own anti-aliasing.
     pub(super) fn runtime_fallback(&self) -> String {
         let layer = self.root.layer.as_ref();
         let gpu = self.hw.as_ref().map(|h| h.gpu.to_ascii_uppercase()).unwrap_or_default();
         let by = if gpu.contains("NVIDIA") && gpu.contains("RTX") {
             play::dlss_answers(layer, true).then_some("DLSS")
-        } else if gpu.contains("AMD") || gpu.contains("RADEON") {
+        } else if gpu.contains("AMD") || gpu.contains("RADEON") || system::is_nvidia_gtx(&gpu) {
             play::has_fsr(layer).then_some("FSR")
         } else {
             None
@@ -132,7 +132,7 @@ impl App {
     /// Whether the layer runs the upscaler chosen, from what is in this folder ([`upscaler_runs`]).
     pub(super) fn upscaled(&self) -> bool {
         let layer = self.root.layer.as_ref();
-        upscaler_runs(self.s.get("upscaler"), play::has_fsr(layer), play::has_dlss(layer), play::has_xess_sr(layer), self.has_nvidia)
+        upscaler_runs(self.s.get("upscaler"), play::has_fsr(layer), play::has_dlss(layer), play::has_xess_sr(layer), self.uses_rtx())
     }
 
     /// What the page says of frame generation on a card under 10 GB ([`system::fg_warning`]):
@@ -156,9 +156,10 @@ impl App {
     /// The anti-aliasing, the upscaler and the frame generation.
     pub(super) fn upscaling(&mut self, ui: &mut egui::Ui) {
         let fsr = play::has_fsr(self.root.layer.as_ref());
-        // The shortcuts take DLSS on an NVIDIA card that has it here (as the profiles and the
-        // suggestion do), FSR elsewhere.
-        let by = if self.has_nvidia && play::has_dlss(self.root.layer.as_ref()) { "dlss" } else { "fsr" };
+        let rtx = self.uses_rtx();
+        // The shortcuts take DLSS on an NVIDIA RTX card that has it here (as the profiles and the
+        // suggestion do), FSR elsewhere (including NVIDIA GTX).
+        let by = if rtx && play::has_dlss(self.root.layer.as_ref()) { "dlss" } else { "fsr" };
         // The heading and the presets in one line where the heading keeps its whole width beside
         // them (measured the frame before), else the presets under it.
         let aa = self.t("grp_aa").to_owned();
@@ -226,7 +227,7 @@ impl App {
         // come with the upscaler's dispatch. DLSS alone is enough (1.7.7: it asked for FSR).
         let dlss = play::has_dlss(self.root.layer.as_ref());
         let chosen = self.s.get("upscaler").to_owned();
-        let upscaled = upscaler_runs(&chosen, fsr, dlss, play::has_xess_sr(self.root.layer.as_ref()), self.has_nvidia);
+        let upscaled = upscaler_runs(&chosen, fsr, dlss, play::has_xess_sr(self.root.layer.as_ref()), rtx);
         // Each row that is off says why, with the download that mends it where one does.
         let fsr_off: Off = if uses_fsr {
             None
@@ -235,16 +236,16 @@ impl App {
         } else {
             Some(("why_fsr_only", None))
         };
-        // FSR's version: not on an NVIDIA card, where FSR is never used.
-        if !self.has_nvidia {
+        // FSR's version: offered on AMD, Intel and NVIDIA GTX cards.
+        if !rtx {
             if !self.not_in_native(ui, "fsr_version") {
                 self.picker_card_off(ui, "fsr_version", "fsr_version", "fsr_version_note", fsr_off);
             }
             self.fsr4_model(ui);
         }
-        // The DLSS upscaler's version, where DLSS is here and asked for; an older one is fetched
-        // when picked.
-        if dlss {
+        // The DLSS upscaler's version, where DLSS is here and asked for (RTX only); an older one is
+        // fetched when picked.
+        if rtx && dlss {
             let was = self.s.get("dlss_version").to_owned();
             let dlss_off: Off = if !chosen.starts_with("dlss ") {
                 Some(("why_dlss_only", None))
@@ -264,19 +265,19 @@ impl App {
             }
         }
         // Sharpening and frame generation come with Clancy's upscaler: none in this folder (the
-        // card's own one offered: DLSS on NVIDIA, FSR elsewhere), or the game's own chosen.
+        // card's own one offered: DLSS on RTX, FSR elsewhere including GTX), or the game's own chosen.
         let up_off: Off = if upscaled {
             None
         } else if !fsr && !dlss {
-            Some(("why_no_upscaler", Some(Fix::Get(if self.has_nvidia { deps::Set::Dlss } else { deps::Set::Fsr }))))
+            Some(("why_no_upscaler", Some(Fix::Get(if rtx { deps::Set::Dlss } else { deps::Set::Fsr }))))
         } else {
             Some(("why_upscaler_off", None))
         };
         self.picker_card_off(ui, "sharpening", "sharpening", "sharpening_note", up_off);
         self.picker_card_off(ui, "frame_generation", "framegen", "framegen_note", up_off);
-        // DLSS frame generation's backend: Streamline only on an NVIDIA card with it fetched and
+        // DLSS frame generation's backend: Streamline only on an NVIDIA RTX card with it fetched and
         // DLSS's frames asked for; otherwise the picker is off and Clancy's own is used.
-        if self.has_nvidia {
+        if rtx {
             let usable = play::streamline_usable(&self.s, self.root.layer.as_ref());
             let off: Off = if usable {
                 None

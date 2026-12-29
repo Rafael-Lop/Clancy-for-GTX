@@ -1086,7 +1086,7 @@ impl Views {
             None => return,
             Some(Keep::Ours(t)) if Arc::strong_count(t) == 1 => {
                 self.counts.ended.fetch_add(1, Relaxed);
-                self.counts.ended_bytes.fetch_add(t.bytes, Relaxed);
+                self.counts.ended_bytes.fetch_add(t.total_bytes(), Relaxed);
             }
             Some(_) => {}
         }

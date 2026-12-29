@@ -21,6 +21,30 @@ pub(super) const OLD: u32 = 3600;
 pub(super) const OLD_PICTURE: u32 = 1200;
 /// After so many frames they are looked for again.
 const EVERY: u32 = 600;
+
+pub(super) fn old() -> u32 {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb => 900,
+        super::card::VramTier::Medium6Gb => 1800,
+        super::card::VramTier::Standard => OLD,
+    }
+}
+
+pub(super) fn old_picture() -> u32 {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb => 300,
+        super::card::VramTier::Medium6Gb => 600,
+        super::card::VramTier::Standard => OLD_PICTURE,
+    }
+}
+
+fn every() -> u32 {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb => 180,
+        super::card::VramTier::Medium6Gb => 300,
+        super::card::VramTier::Standard => EVERY,
+    }
+}
 /// Written lately: within so many.
 const LATELY: u32 = 600;
 /// A size so many were written in lately is one of the frame's pictures, from this width on; what is square is as a rule a map of shadows or of the world.
@@ -33,7 +57,7 @@ static NOW: AtomicU32 = AtomicU32::new(0);
 /// A frame ended. Its number, when it is time to look for old ones.
 pub(super) fn frame() -> Option<u32> {
     let now = NOW.fetch_add(1, Relaxed) + 1;
-    now.is_multiple_of(EVERY).then_some(now)
+    now.is_multiple_of(every()).then_some(now)
 }
 
 /// A size as the one it is counted with: the second set of pictures is rounded up to 32, 3840x2176 beside a frame of 3840x2160.
@@ -83,7 +107,7 @@ impl Used {
 }
 
 pub(super) fn is_old(last: u32, now: u32) -> bool {
-    now.saturating_sub(last) >= OLD
+    now.saturating_sub(last) >= old()
 }
 
 /// A texture: where the engine has it in its memory (0: nobody knows), how much it takes there, its size, and when it was last written.
@@ -110,9 +134,15 @@ pub(super) fn over_with(all: &[Lies], now: u32) -> Vec<bool> {
             None => sizes.push((rounded(l.size), 1)),
         }
     }
+    let tier = super::card::tier();
+    let old_pic = old_picture();
     let picture = |l: &Lies| l.size[0] != l.size[1] && sizes.iter().any(|&(size, n)| size == rounded(l.size) && n >= PICTURES);
     let over = |l: &Lies| l.at != 0 && all.iter().any(|o| o.last > l.last && o.at != 0 && o.at < l.at.saturating_add(l.bytes) && l.at < o.at.saturating_add(o.bytes));
-    all.iter().map(|l| (now.saturating_sub(l.last) >= OLD_PICTURE && picture(l)) || (is_old(l.last, now) && over(l))).collect()
+    // On 4/6 GB cards, also demote large non-square full-screen/UI/4K render targets (e.g. 3840x2160
+    // startup buffers) that have not been written for `old()` frames so WDDM evicts them before active
+    // gameplay buffers. Nothing is lost: `Tex::touch()` restores HIGH priority if written again.
+    let big_unused = |l: &Lies| !matches!(tier, super::card::VramTier::Standard) && is_old(l.last, now) && l.size[0] >= 1920 && l.size[0] != l.size[1];
+    all.iter().map(|l| (now.saturating_sub(l.last) >= old_pic && picture(l)) || (is_old(l.last, now) && over(l)) || big_unused(l)).collect()
 }
 
 /// These count least when the card has not enough for everybody, or as much as others that are drawn into.

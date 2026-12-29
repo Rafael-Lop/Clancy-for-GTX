@@ -115,7 +115,8 @@ impl App {
         let scene = self.has_cap_at(caps::BENCHMARK, 2) && self.s.get("bench_scene") == "default";
         let autoconfig = self.has_cap(caps::AUTOCONFIG).then(|| {
             let l = Some(&layer);
-            let ups = bench::upscalers_here(self.has_nvidia, play::dlss_answers(l, self.has_nvidia), play::has_fsr(l));
+            let rtx = self.uses_rtx();
+            let ups = bench::upscalers_here(rtx, play::dlss_answers(l, rtx), play::has_fsr(l));
             (bench_target(&self.s).to_string(), self.lang.code().to_owned(), ups)
         });
         let progress: Progress = Arc::new(Mutex::new(String::new()));
@@ -248,7 +249,7 @@ impl App {
     /// The proposal kept: the launcher's own choices in its settings (written to the game at the
     /// next PLAY), the others into the game's `settings.ini` now.
     fn apply_proposal(&mut self, p: &bench::Proposal, ran: Option<&str>) {
-        let (ours, game) = bench::apply(&p.sets, &self.s, ran, self.has_nvidia);
+        let (ours, game) = bench::apply(&p.sets, &self.s, ran, self.uses_rtx());
         for (k, v) in ours {
             self.s.set(k, v);
         }

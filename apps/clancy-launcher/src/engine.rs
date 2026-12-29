@@ -62,10 +62,20 @@ fn stamp(s: &Settings, layer: &Layer, version: &str, card: &str) -> String {
 }
 
 /// Whether `kept` is good for `now`: a card not known now does not count against it.
+/// Clancy for GTX: updating `clancy_native.dll` (token 1) alone does NOT invalidate `render.pack`
+/// or precompiled pipelines as long as version, `clancy-native.exe`, `game.exe` and card/driver match.
 fn good(kept: &str, now: &str) -> bool {
+    let same_files = |a: &str, b: &str| {
+        if a == b {
+            return true;
+        }
+        let a: Vec<&str> = a.split_whitespace().collect();
+        let b: Vec<&str> = b.split_whitespace().collect();
+        a.len() == 4 && b.len() == 4 && a[0] == b[0] && a[2] == b[2] && a[3] == b[3]
+    };
     match (kept.trim_end().split_once('\t'), now.split_once('\t')) {
-        (Some((kept, _)), Some((now, ""))) => kept == now,
-        (Some(kept), Some(now)) => kept == now,
+        (Some((kept, _)), Some((now, ""))) => same_files(kept, now),
+        (Some((kept, kcard)), Some((now, ncard))) => same_files(kept, now) && kcard == ncard,
         _ => false,
     }
 }

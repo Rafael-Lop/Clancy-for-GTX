@@ -152,7 +152,7 @@ impl App {
         } else {
             push("st_fsr", Dot::Warn, self.t("fsr_missing").to_owned(), paths::FSR_PAGE.to_owned(), Some(Fix::Get(deps::Set::Fsr)));
         }
-        if self.has_nvidia {
+        if self.uses_rtx() {
             if play::has_dlss_all(l) {
                 push("st_dlss", Dot::Good, found.clone(), path(l.map(|l| l.bin.join("dlss"))), None);
             } else if play::has_dlss(l) {
@@ -167,8 +167,8 @@ impl App {
         } else {
             push("st_xess", Dot::Warn, self.t("xess_missing").to_owned(), paths::XESS_PAGE.to_owned(), Some(Fix::Get(deps::Set::Xess)));
         }
-        // Streamline: NVIDIA cards only (DLSS frame generation's other backend, OptiScaler's way in).
-        if self.has_nvidia {
+        // Streamline: NVIDIA RTX cards only (DLSS frame generation's other backend).
+        if self.uses_rtx() {
             if play::has_streamline(l) {
                 push("st_streamline", Dot::Good, found.clone(), path(l.map(|l| l.bin.join("streamline"))), None);
             } else {

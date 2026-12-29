@@ -63,6 +63,22 @@ const CAPTURE_HEADROOM: u64 = 128 << 20;
 /// How many bytes of textures leaving VRAM may wait in VRAM for their snapshot copy at the same time.
 const CAPTURE_PENDING_MAX: u64 = 256 << 20;
 
+fn capture_headroom() -> u64 {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb => 64 << 20,
+        super::card::VramTier::Medium6Gb => 96 << 20,
+        super::card::VramTier::Standard => CAPTURE_HEADROOM,
+    }
+}
+
+fn capture_pending_max() -> u64 {
+    match super::card::tier() {
+        super::card::VramTier::Small4Gb => 128 << 20,
+        super::card::VramTier::Medium6Gb => 192 << 20,
+        super::card::VramTier::Standard => CAPTURE_PENDING_MAX,
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -660,7 +676,12 @@ impl Store {
 /// What textures nobody shows leave free of the `room` the game has on the card. (One card of 24 GB stood still for half a second every few seconds
 /// once it was filled up to its last gigabyte, and hardly ever while it had more room. Smaller ones did not, and have less to spare.)
 fn reserve(room: u64) -> u64 {
-    RESERVE.max(room.saturating_sub(PLENTY) / 3)
+    let base = match super::card::tier() {
+        super::card::VramTier::Small4Gb => 256 << 20,
+        super::card::VramTier::Medium6Gb => 448 << 20,
+        super::card::VramTier::Standard => RESERVE,
+    };
+    base.max(room.saturating_sub(PLENTY) / 3)
 }
 
 /// Whether free memory is low enough that textures leaving the card are real pressure, not just the reserve being kept empty.
@@ -1833,7 +1854,7 @@ impl Files {
             budget.saturating_sub(reserve(budget)).saturating_sub(others).saturating_sub(beside)
         });
         // Leave room only for captures that actually still hold VRAM while waiting for their copy to finish.
-        let headroom = self.counts.capture_bytes.load(Relaxed).min(CAPTURE_HEADROOM);
+        let headroom = self.counts.capture_bytes.load(Relaxed).min(capture_headroom());
         let most = most.min(promise::may_stay(kept, spare)).saturating_sub(headroom);
         let evicted = books.store.trim(most);
         self.counts.trimmed.fetch_add(evicted.len() as u64, Relaxed);
@@ -1877,7 +1898,7 @@ impl Files {
                 continue;
             }
             let pending = self.counts.capture_bytes.load(Relaxed).saturating_add(held);
-            if pending > CAPTURE_PENDING_MAX {
+            if pending > capture_pending_max() {
                 books.store.host.skip();
                 continue;
             }
