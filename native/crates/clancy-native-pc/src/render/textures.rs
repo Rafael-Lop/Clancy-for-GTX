@@ -550,6 +550,8 @@ pub(crate) struct Textures {
     room: OnceLock<Box<Room>>,
     /// The frame in which it did not come to that. (Held by whoever makes room.)
     in_vain: Mutex<Option<u64>>,
+    /// Cooldown for idle reclamation of console-overwritten stale render targets.
+    last_reclaim: Mutex<Option<Instant>>,
     frame: AtomicU64,
     /// Is told the objects of textures just made.
     born: OnceLock<Box<dyn Fn(usize) + Send + Sync>>,
@@ -577,6 +579,9 @@ pub(crate) struct Counts {
     given_up: AtomicU64,
     /// Bytes made and given up until the frame before.
     before: [AtomicU64; 2],
+    /// Console-overwritten stale render targets physically reclaimed on 4/6 GB cards.
+    pub(crate) reclaimed: AtomicU64,
+    pub(crate) reclaimed_bytes: AtomicU64,
 }
 
 impl Textures {
@@ -602,6 +607,7 @@ impl Textures {
             enough: AtomicU64::new(WAITING),
             room: OnceLock::new(),
             in_vain: Mutex::default(),
+            last_reclaim: Mutex::default(),
             frame: AtomicU64::new(0),
             born: OnceLock::new(),
             left: OnceLock::new(),
@@ -652,8 +658,8 @@ impl Textures {
         (format, casts, flags)
     }
 
-    /// Compact `[GTX-DIAG]` summary for render-target textures: `(total_mib, demoted_mib)`.
-    pub(crate) fn gtx_diag(&self) -> (u64, u64) {
+    /// Compact `[GTX-DIAG]` summary for render-target textures: `(total_mib, demoted_mib, reclaimed_mib)`.
+    pub(crate) fn gtx_diag(&self) -> (u64, u64, u64) {
         let map = self.by_object.read().unwrap_or_else(|e| e.into_inner());
         let (mut total, mut demoted) = (0u64, 0u64);
         for t in map.values() {
@@ -663,7 +669,82 @@ impl Textures {
                 demoted += b;
             }
         }
-        (total >> 20, demoted >> 20)
+        (total >> 20, demoted >> 20, self.counts.reclaimed_bytes.load(Relaxed) >> 20)
+    }
+
+    /// `CLANCY_GTX_RELEASE_STALE_RT=0`: disable physical VRAM release of console-overwritten stale RTs on 4/6 GB cards.
+    fn release_stale_on() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| super::stays_on("CLANCY_GTX_RELEASE_STALE_RT"))
+    }
+
+    /// Finds console-overwritten stale render targets (>= 1 MiB, non-in_place) that can be physically freed
+    /// during a brief GPU-idle window on 4/6 GB cards. Returns `(candidates, total_bytes)` when >= 64 MiB
+    /// is available and the 15 s cooldown has elapsed.
+    pub(crate) fn reclaimable_overwritten(&self) -> (Vec<(usize, u32)>, u64) {
+        const MIN_BATCH: u64 = 64 << 20;
+        const MIN_TEX: u64 = 1 << 20;
+        const COOLDOWN: std::time::Duration = std::time::Duration::from_secs(15);
+        if matches!(super::card::tier(), super::card::VramTier::Standard) || !Self::release_stale_on() {
+            return (Vec::new(), 0);
+        }
+        if self.last_reclaim.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < COOLDOWN) {
+            return (Vec::new(), 0);
+        }
+        let all = self.all();
+        let now = all.iter().map(|(_, t)| t.used.last()).max().unwrap_or(0);
+        let over = stale::overwritten(&lies(&all), now);
+        let mut items = Vec::new();
+        let mut bytes = 0u64;
+        for ((object, t), is_over) in all.iter().zip(over) {
+            if is_over && t.in_place.is_none() && t.total_bytes() >= MIN_TEX {
+                items.push((*object, t.id));
+                bytes += t.total_bytes();
+            }
+        }
+        if bytes < MIN_BATCH {
+            return (Vec::new(), 0);
+        }
+        (items, bytes)
+    }
+
+    /// Physically frees `items` (previously proved console-overwritten) while all GPU queues are idle,
+    /// clearing persistent shader views to typed NULL and re-registering them in `views.unborn` so any
+    /// future reuse transparently re-creates the GPU resource and rebinds its views.
+    pub(crate) fn release_overwritten(&self, items: &[(usize, u32)], views: &super::views::Views) -> (usize, u64) {
+        if items.is_empty() {
+            return (0, 0);
+        }
+        *self.last_reclaim.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        let mut removed = Vec::new();
+        let mut ids = HashSet::new();
+        {
+            let mut map = self.by_object.write().unwrap_or_else(|e| e.into_inner());
+            let now = map.values().map(|t| t.used.last()).max().unwrap_or(0);
+            for &(object, id) in items {
+                if map.get(&object).is_some_and(|t| t.id == id && stale::is_old(t.used.last(), now))
+                    && let Some(t) = map.remove(&object)
+                {
+                    ids.insert(t.id);
+                    removed.push(t);
+                }
+            }
+        }
+        if removed.is_empty() {
+            return (0, 0);
+        }
+        views.let_go_and_rebind(&ids);
+        let count = removed.len();
+        let bytes: u64 = removed.iter().map(|t| t.total_bytes()).sum();
+        self.counts.reclaimed.fetch_add(count as u64, Relaxed);
+        self.counts.reclaimed_bytes.fetch_add(bytes, Relaxed);
+        self.counts.given_up.fetch_add(bytes, Relaxed);
+        // Drop GPU resources outside all locks.
+        drop(removed);
+        // Refresh demoted byte tally for `limit`.
+        let behind: u64 = self.all().iter().filter(|(_, t)| t.used.is_least()).map(|(_, t)| t.total_bytes()).sum();
+        super::limit::set_behind(behind);
+        (count, bytes)
     }
 
     /// Makes a texture for a description.

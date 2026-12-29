@@ -606,3 +606,18 @@ impl Recorder {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::testgpu::Gpu;
+
+    #[test]
+    fn estimate_passes_compile_and_create_on_gpu() {
+        let Some(gpu) = Gpu::get() else { return };
+        let passes = Passes::new(&gpu.device).expect("all 12 compute estimate PSOs must create cleanly");
+        assert_eq!(passes.parts.len(), CODE.len());
+        assert!(passes.mirror(&gpu.device, 10).is_some(), "mirror graphics PSO (R16G16B16A16_FLOAT) must create cleanly");
+        assert!(gpu.complaints().is_empty(), "D3D12 debug layer complaints creating estimate PSOs: {:?}", gpu.complaints());
+    }
+}

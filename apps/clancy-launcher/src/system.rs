@@ -1028,11 +1028,51 @@ pub fn gtx_preset(vram_gb: f32) -> (Choices, Choices) {
         ("console", "series-s".to_owned()),
         ("stream_budget", "default".to_owned()),
         ("sharpening", "0.5".to_owned()),
+        ("gtx_vrs", "auto".to_owned()),
         ("hdr", "off".to_owned()),
         ("pipelines_all", "off".to_owned()),
         ("quality_ultra", "off".to_owned()),
     ];
-    let game = vec![("crowd_density", "100%".to_owned()), ("traffic_density", "100%".to_owned())];
+    let game = vec![
+        ("crowd_density", "100%".to_owned()),
+        ("traffic_density", "100%".to_owned()),
+        ("volumetrics_raymarch_quality", "default".to_owned()),
+        ("shadow_particle_shadows", "default".to_owned()),
+        ("tree_tessellation_enabled", "default".to_owned()),
+        ("ssro_sample_count", "default".to_owned()),
+        ("map_msaa", "default".to_owned()),
+        ("water_tessellation_quality", "default".to_owned()),
+    ];
+    (ours, game)
+}
+
+/// 1080p Performance preset for GTX 16xx 4 GB / 6 GB: 1920x1080 output with FSR Performance (540p internal),
+/// Turing Hardware VRS Performance (2x2 on 3+ MRT G-buffer, 1x1 HUD/UI), and lean RAGE 9 GPU knobs.
+pub fn gtx_1080p_preset() -> (Choices, Choices) {
+    let ours = vec![
+        ("resolution", "1920x1080".to_owned()),
+        ("upscaler", "fsr performance".to_owned()),
+        ("frame_rate", "30".to_owned()),
+        ("frame_generation", "fsr 2x".to_owned()),
+        ("texture_detail", "2 levels down".to_owned()),
+        ("console", "series-s".to_owned()),
+        ("stream_budget", "default".to_owned()),
+        ("sharpening", "0.6".to_owned()),
+        ("gtx_vrs", "performance".to_owned()),
+        ("hdr", "off".to_owned()),
+        ("pipelines_all", "off".to_owned()),
+        ("quality_ultra", "off".to_owned()),
+    ];
+    let game = vec![
+        ("crowd_density", "50%".to_owned()),
+        ("traffic_density", "50%".to_owned()),
+        ("volumetrics_raymarch_quality", "low".to_owned()),
+        ("shadow_particle_shadows", "off".to_owned()),
+        ("tree_tessellation_enabled", "off".to_owned()),
+        ("ssro_sample_count", "1".to_owned()),
+        ("map_msaa", "off".to_owned()),
+        ("water_tessellation_quality", "low".to_owned()),
+    ];
     (ours, game)
 }
 

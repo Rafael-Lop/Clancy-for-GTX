@@ -119,6 +119,14 @@ pub(super) struct Lies {
     pub(super) last: u32,
 }
 
+/// Which of these were surely overwritten in console memory by another texture since they were last written,
+/// and have been untouched for at least [`old()`] frames. Because another texture overwrote their console RAM,
+/// the engine cannot validly read their old pixels without writing them again first.
+pub(super) fn overwritten(all: &[Lies], now: u32) -> Vec<bool> {
+    let over = |l: &Lies| l.at != 0 && all.iter().any(|o| o.last > l.last && o.at != 0 && o.at < l.at.saturating_add(l.bytes) && l.at < o.at.saturating_add(o.bytes));
+    all.iter().map(|l| is_old(l.last, now) && over(l)).collect()
+}
+
 /// Which of these are no part of the picture any more:
 ///
 /// * nobody wrote it for [`OLD`], and another was written since in the same memory of the engine's, so on the console nothing of it is left;

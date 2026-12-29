@@ -359,6 +359,14 @@ impl Carrier {
         self.done() >= n
     }
 
+    /// Waits synchronously until all copies up to `n` have completed on the GPU.
+    pub(super) fn wait(&self, n: u64) {
+        if self.done() < n {
+            // SAFETY: our fence; without an event the call returns when it has come so far.
+            let _ = unsafe { self.fence.SetEventOnCompletion(n, Default::default()) };
+        }
+    }
+
     /// The engine's processor says a word that a queue may wait for: `word` gets `value` when all that was written before is there. `Ok(false)`: it is
     /// there, and the caller can say it himself.
     pub(super) fn say(&self, word: &ID3D12Fence, value: u64, mapped: impl FnOnce(&ID3D12CommandQueue) -> Result<(), String>) -> Result<bool, String> {

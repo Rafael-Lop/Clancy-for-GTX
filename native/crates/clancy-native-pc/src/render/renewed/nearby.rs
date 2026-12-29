@@ -409,3 +409,75 @@ fn all_else_is_as_the_titles_own_program_has_it() {
         println!("{what}: {a:.3} ms before, {b:.3} ms now");
     }
 }
+
+/// Clancy for GTX no-RT fast path (`34fb51b8a0312e82.nort`) must match `PSV0` bindings of BOTH tabled and
+/// non-tabled pack forms so `renewed::on()` accepts it with zero `render.pack` rebuild, must match all
+/// non-diffuse outputs (linear depth, normal oct, spec, trans, half-res RGB655), and must be faster on GPU.
+#[test]
+fn gtx_fast_gi_matches_psv0_and_non_diffuse_outputs() {
+    let shared = include_str!("../../../../../pack/shaders/replace/view_heap_layout.hlsli");
+    let nearby = include_str!("../../../../../pack/shaders/replace/light_nearby.hlsli");
+    let program = include_str!("../../../../../pack/shaders/replace/34fb51b8a0312e82.compute.hlsl");
+    let full_src = program.replace("#include \"view_heap_layout.hlsli\"", shared).replace("#include \"light_nearby.hlsli\"", nearby);
+    let (Some(full_tabled), Some(full_plain)) = (
+        compiled("cs_6_6", &format!("#define CLANCY_PACK_TABLES\n{full_src}")),
+        compiled("cs_6_6", &full_src),
+    ) else {
+        return;
+    };
+    let (hash, forms) = super::GTX_FAST_GI;
+    assert_eq!(super::declared(forms[0]), super::declared(&full_tabled), "tabled PSV0 mismatch");
+    assert_eq!(super::declared(forms[1]), super::declared(&full_plain), "non-tabled PSV0 mismatch");
+    assert!(super::on(std::iter::once(&super::GTX_FAST_GI), hash, super::super::desc::Stage::Compute, &full_tabled).is_some());
+    assert!(super::on(std::iter::once(&super::GTX_FAST_GI), hash, super::super::desc::Stage::Compute, &full_plain).is_some());
+    assert!(super::of(hash, super::super::desc::Stage::Compute, &full_tabled).is_none());
+
+    let Some(gpu) = Gpu::get() else { return };
+    // Verify outputs across opaque, specular, translucent, and half-res pixels.
+    let size = [128u32, 64];
+    let mut s = Scene::of(
+        size,
+        |x, y| Now { kind: (x / 16 + y / 16) % 4, mirrors: (x + y) % 5 == 0, ..NOW },
+        |x, y| Before { kind: (x / 16 + y / 16) % 4, ..BEFORE },
+    );
+    for i in 0..(size[0] * size[1]) as usize {
+        let (x, y) = (i as u32 % size[0], i as u32 / size[0]);
+        s.put(MIRRORED, i, &[2.5f32, 1.5, 0.75].map(f32::to_bits));
+        s.put(PREV_MIRRORED, i, &[1.0f32, 0.5, 0.25].map(f32::to_bits));
+        s.put(THROUGH, i, &[0.8f32, 0.4, 0.2].map(f32::to_bits));
+        s.put(PREV_THROUGH, i, &[0.3f32, 0.2, 0.1].map(f32::to_bits));
+        let flags = (if (x + y) % 5 == 0 { 4 } else { 0 }) | (if (x * 3 + y) % 7 == 0 { 8 } else { 0 });
+        s.put(FLAGS, i, &[0, flags]);
+        s.put(HALF, i, &[((x * 13 + y * 7) & 0xffff)]);
+        s.put(PREV_HALF, i, &[((x * 5 + y * 11) & 0xffff)]);
+    }
+    let (a, _) = s.run(&gpu, &full_tabled, 1);
+    let (b, _) = s.run(&gpu, forms[0], 1);
+    // Check non-diffuse UAVs: 0=uav640(trans), 1=uav672(trans), 2=uav512(linearZ), 3=uav576(normalOct),
+    // 5=uav608(spec), 6=uav768(spec), 7=uav800(spec), 10=uav832(halfTex).
+    for &n in &[0usize, 1, 2, 3, 5, 6, 7, 10] {
+        let f = WRITTEN[n];
+        let k = words(f);
+        let mut off = 0u32;
+        for i in 0..(size[0] * size[1]) as usize {
+            let [pa, pb] = [&a[n][i * k..][..k], &b[n][i * k..][..k]];
+            let differs = match f {
+                WORD | WORDS => pa != pb,
+                _ => pa.iter().zip(pb).any(|(x, y)| (f32::from_bits(*x) - f32::from_bits(*y)).abs() > 0.002 * f32::from_bits(*x).abs().max(0.05)),
+            };
+            off += u32::from(differs);
+        }
+        assert_eq!(off, 0, "written UAV {n} had {off} mismatched pixels");
+    }
+    // Benchmark 1920x1080 on live GPU (mostly opaque non-specular pixels, 15% specular, 20% disoccluded leaves).
+    let bench = Scene::of(
+        [1920, 1080],
+        |x, y| Now { kind: if (x / 8 + y / 8) % 5 == 0 { LEAVES } else { OTHER }, mirrors: (x * 7 + y * 13) % 7 == 0, ..NOW },
+        |x, y| Before { kind: if (x / 8 + y / 8) % 5 == 0 { LEAVES } else { OTHER }, away: if (x / 3 + y / 3) % 5 == 0 { 30.0 } else { 10.0 }, ..BEFORE },
+    );
+    bench.run(&gpu, &full_tabled, 5);
+    let (_, ms_full) = bench.run(&gpu, &full_tabled, 60);
+    let (_, ms_fast) = bench.run(&gpu, forms[0], 60);
+    println!("34fb51b8a0312e82 @ 1080p: full={ms_full:.3} ms vs gtx_nort={ms_fast:.3} ms (saved {:.3} ms, {:.1}% faster)", ms_full - ms_fast, (1.0 - ms_fast / ms_full) * 100.0);
+    assert!(ms_fast < ms_full, "expected fast GI ({ms_fast:.3} ms) < full GI ({ms_full:.3} ms)");
+}

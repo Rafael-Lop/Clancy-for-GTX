@@ -73,6 +73,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("texture_detail", "full"),
     ("stream_budget", "default"),
     ("texture_upgrades", "default"),
+    ("gtx_vrs", "auto"),
     ("input", "auto"),
     ("mouse_sens", "1.0"),
     ("invert_y", "off"),

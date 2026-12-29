@@ -295,10 +295,20 @@ unsafe fn sum(address: u64, size: u32) -> u64 {
     })
 }
 
+/// Info needed to re-register a persistent slot in `unborn` if its GPU texture is reclaimed while idle
+/// and later re-created by `Textures::of`.
+#[derive(Clone)]
+struct Rebind {
+    object: usize,
+    shape: [u32; 14],
+    words: Option<[u32; 10]>,
+    unordered: bool,
+}
+
 /// What a slot's view shows, alive as long as the slot says so.
 #[derive(Clone)]
 enum Keep {
-    Ours(Arc<Tex>, Option<(u32, u32)>),
+    Ours(Arc<Tex>, Option<(u32, u32)>, Option<Box<Rebind>>),
     File(FileTexture),
 }
 
@@ -1035,7 +1045,7 @@ impl Views {
     /// ([`Self::vacate`]), or it would show a texture whose memory is somebody else's by then. (Whoever calls this has [`Places::making`] of it.)
     fn lets_go(&self, place: u32) {
         let shown = self.keeps[place as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner()).get(&place).map(|k| match k {
-            Keep::Ours(_, uav) => *uav,
+            Keep::Ours(_, uav, _) => *uav,
             Keep::File(_) => None,
         });
         let turn = self.turn(place, None);
@@ -1110,7 +1120,7 @@ impl Views {
         // (Most show buffers, or a file's texture that is gone already.)
         let uav = match self.keeps[place as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner()).get(&place) {
             None => return,
-            Some(Keep::Ours(t, uav)) => {
+            Some(Keep::Ours(t, uav, _)) => {
                 if Arc::strong_count(t) == 1 {
                     self.counts.ended.fetch_add(1, Relaxed);
                     self.counts.ended_bytes.fetch_add(t.total_bytes(), Relaxed);
@@ -1130,21 +1140,41 @@ impl Views {
     /// These textures of ours (by their numbers) go now: what still shows one, a place whose record speaks of an object that is gone, shows nothing.
     /// (No list is begun that the card is not through with, and none begins until this returns.)
     pub(crate) fn let_go_of(&self, these: &HashSet<u32>) {
+        self.let_go_of_inner(these, false);
+    }
+
+    /// Like [`Self::let_go_of`], but also re-registers cleared persistent slots in `unborn` so if the engine ever
+    /// draws into the reclaimed object again, `Textures::of` -> `Views::born` automatically rebinds every slot.
+    pub(crate) fn let_go_and_rebind(&self, these: &HashSet<u32>) {
+        self.let_go_of_inner(these, true);
+    }
+
+    fn let_go_of_inner(&self, these: &HashSet<u32>, rebind: bool) {
         // Copies of views that were made for a draw may show them too.
         self.went.fetch_add(1, Relaxed);
-        let is = |k: &Keep| matches!(k, Keep::Ours(t, _) if these.contains(&t.id));
+        let is = |k: &Keep| matches!(k, Keep::Ours(t, _, _) if these.contains(&t.id));
         let shard = |slot: u32| self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
         let slots: Vec<u32> = (0..SHARDS as u32).flat_map(|n| shard(n).iter().filter(|(_, k)| is(k)).map(|(&slot, _)| slot).collect::<Vec<_>>()).collect();
         for slot in slots {
             let _making = self.places.making(slot);
             // (Somebody may have written another view there meanwhile.)
-            let uav = match shard(slot).get(&slot) {
-                Some(k @ Keep::Ours(_, uav)) if is(k) => Some(*uav),
+            let found = match shard(slot).get(&slot) {
+                Some(k @ Keep::Ours(_, uav, rb)) if is(k) => Some((*uav, if rebind { rb.clone() } else { None })),
                 _ => None,
             };
-            if let Some(uav) = uav {
-                self.turn(slot, None);
+            if let Some((uav, rb)) = found {
+                let turn = self.turn(slot, None);
                 self.clear_slot(slot, uav);
+                if let Some(rb) = rb
+                    && !Self::of_ring(slot)
+                {
+                    let mut unborn = self.unborn();
+                    let its = unborn.entry(rb.object).or_default();
+                    if its.len() > 64 {
+                        its.retain(|v| self.turns[v.slot as usize].load(Relaxed) == v.turn);
+                    }
+                    its.push(Unborn { slot, turn, shape: rb.shape, words: rb.words, unordered: rb.unordered });
+                }
             }
         }
         let gone: VecDeque<_> = {
@@ -1451,7 +1481,7 @@ impl Views {
         }
         let shard = self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
         shard.get(&slot).map(|k| match k {
-            Keep::Ours(t, _) => format!("tex{}", t.id),
+            Keep::Ours(t, _, _) => format!("tex{}", t.id),
             Keep::File(t) => super::listing::file(t),
         })
     }
@@ -1583,10 +1613,11 @@ impl Views {
             }
         }
         match tex.as_ref().and_then(|t| t.view(words, unordered)) {
-            Some((words, part)) => {
+            Some((resolved, part)) => {
                 let tex = tex.expect("it has a view");
-                self.turn(slot, Some(Keep::Ours(tex.clone(), unordered.then_some((words[1], words[0])))));
-                self.texture(slot, tex.viewed(unordered, part.plane), Some(&words), unordered);
+                let rb = (!Self::of_ring(slot)).then(|| Box::new(Rebind { object, shape: *shape, words: words.copied(), unordered }));
+                self.turn(slot, Some(Keep::Ours(tex.clone(), unordered.then_some((resolved[1], resolved[0])), rb)));
+                self.texture(slot, tex.viewed(unordered, part.plane), Some(&resolved), unordered);
             }
             None => {
                 self.turn(slot, None);

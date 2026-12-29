@@ -258,6 +258,10 @@ pub fn command(s: &Settings, layer: &Layer, mut env: Vec<(String, String)>, budg
     if s.on("vsync") {
         set("CLANCY_NO_TEARING", "1".to_owned());
     }
+    match s.get("gtx_vrs") {
+        v @ ("off" | "balanced" | "performance") => set("CLANCY_GTX_VRS", v.to_owned()),
+        _ => {}
+    }
     (program_of(&layer.exe), env)
 }
 
@@ -300,13 +304,14 @@ mod tests {
         let mut s = Settings::default();
         s.set("console", "series-s");
         s.set("vsync", "on");
+        s.set("gtx_vrs", "performance");
         let env = vec![("CLANCY_AUDIO_LOCK".to_owned(), "1".to_owned()), ("CLANCY_SHADER_THREADS".to_owned(), "4".to_owned()), ("CLANCY_SHADER_REPLACE".to_owned(), "x".to_owned()), ("CLANCY_LOG_FILE".to_owned(), "mine.log".to_owned()), ("CLANCY_DISPLAY_SIZE".to_owned(), "host".to_owned())];
         let (program, env) = command(&s, &layer, env, Some(2500));
         assert_eq!(program, home.join(r"bin\native\clancy-game.exe"));
         let get = |name: &str| env.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
         assert_eq!((get("CLANCY_CONSOLE"), get("CLANCY_STREAM_BUDGET_MB"), get("CLANCY_SHADER_REPLACE")), (Some("series-s"), Some("2500"), None));
         assert_eq!((get("CLANCY_AUDIO_HEAP_LOCK"), get("CLANCY_PRELOAD_JOBS")), (Some("1"), Some("4")), "by its own names");
-        assert_eq!((get("CLANCY_LOG_FILE"), get("CLANCY_NO_TEARING")), (Some("mine.log"), Some("1")));
+        assert_eq!((get("CLANCY_LOG_FILE"), get("CLANCY_NO_TEARING"), get("CLANCY_GTX_VRS")), (Some("mine.log"), Some("1"), Some("performance")));
         assert_eq!(get("CLANCY_CONTROLS_INI"), Some(r"C:\Clancy\bin\controls.ini"), "the file the Controls page writes");
         assert_eq!(get("CLANCY_DISPLAY_SIZE"), Some("host"), "without it the picture is 3840x2160 on every screen");
     }

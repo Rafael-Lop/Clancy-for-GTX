@@ -1,9 +1,10 @@
-Clancy for GTX - como instalar e jogar
-======================================
+Clancy for GTX v3.1.5 - como instalar e jogar
+=============================================
 
-Fork otimizado do Clancy (ka1qux/clancy-larp v3.1.4) com suporte em 1 clique,
-presets recomendados no launcher, telemetria [GTX-DIAG] e otimizações de
-VRAM/PCIe para placas NVIDIA GeForce GTX série 16 (4 GB e 6 GB).
+Fork otimizado do Clancy (ka1qux/clancy-larp, base 3.1.5) com suporte em 1 clique,
+Turing Hardware VRS, compactação ao vivo de VRAM, shader GI rápido sem Ray Tracing,
+presets recomendados no launcher (720p e 1080p) e telemetria [GTX-DIAG] para placas
+NVIDIA GeForce GTX série 16 (4 GB e 6 GB).
 Usa a SUA cópia do jogo (a pasta com game_scarlett_master.exe). Nenhum
 arquivo do jogo vem incluído.
 
@@ -18,9 +19,11 @@ arquivo do jogo vem incluído.
    2048 MB e evita crashes "Device Lost" (0x887A0005).
 
 3. Na janela do Clancy Launcher, na página "Início", clique em "Procurar..."
-   e escolha a pasta da sua cópia do jogo. Use o botão "Aplicar GTX 4 GB"
-   ou "Aplicar GTX 6 GB" para aplicar as configurações recomendadas. Em
-   "Status", todas as bolinhas devem ficar verdes.
+   e escolha a pasta da sua cópia do jogo. Em "Gráficos", escolha o preset:
+   - "Aplicar GTX 4 GB": 720p FSR Qualidade + FG 2x + VRS 2x1 (máxima fluidez)
+   - "Aplicar GTX 4 GB (1080p)": 1080p FSR Desempenho + FG 2x + VRS 2x2
+   - "Aplicar GTX 6 GB": 1080p FSR Equilibrado + FG 2x
+   Em "Status", todas as bolinhas devem ficar verdes.
 
 4. Aperte  JOGAR
 

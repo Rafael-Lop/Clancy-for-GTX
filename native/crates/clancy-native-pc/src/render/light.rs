@@ -62,8 +62,14 @@ pub(super) fn rays() -> bool {
             tracing::warn!("PC renderer: this card traces no rays out of ordinary programs (DXR 1.1): the game runs with ray tracing off");
         }
         if !on {
-            tracing::info!("PC renderer: ray tracing is off: nothing is built for rays, and they find nothing");
-            WITHOUT.fetch_or(GLASS, Relaxed);
+            let skip_dead_rt = super::stays_on("CLANCY_GTX_SKIP_DEAD_RT");
+            if skip_dead_rt {
+                tracing::info!("PC renderer: ray tracing is off: nothing is built for rays, and distant RT shadow passes are skipped (CLANCY_GTX_SKIP_DEAD_RT=0 keeps them)");
+                WITHOUT.fetch_or(GLASS | DISTANT, Relaxed);
+            } else {
+                tracing::info!("PC renderer: ray tracing is off: nothing is built for rays, and they find nothing");
+                WITHOUT.fetch_or(GLASS, Relaxed);
+            }
         }
         on
     })

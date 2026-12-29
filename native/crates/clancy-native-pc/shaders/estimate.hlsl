@@ -208,41 +208,61 @@ void place(uint3 at : SV_DispatchThreadID) {
     }
 }
 
-// The cells' light at a place, put at `at0`.
-void light_at(float3 p, uint at0) {
+// The cells' light at a place, put at `at0`, using groupshared N-body tiling (TILE=64 -> 32x fewer global VRAM reads).
+// All 32 threads in the group must enter uniformly; only `active` threads accumulate and store.
+#define TILE 64
+groupshared float4 g_tile_pos[TILE];
+groupshared float3 g_tile_lit[TILE];
+
+void light_at_tiled(float3 p, uint at0, uint local_id, bool active) {
     float r2 = 0.25 + 0.0025 * p.z * p.z;
+    float r2_quarter = 0.25 * r2;
     float whole = 0;
     float3 toward = 0, light = 0, red = 0, green = 0, blue = 0;
-    for (uint i = 0; i < CELLS; i++) {
-        float4 c = cells[CELLS + 1 + i];
-        float3 L = cells[i].rgb;
-        float3 d = c.xyz - p;
-        float dd = dot(d, d);
-        float w = c.w / (dd + r2);
-        float3 dir = d / sqrt(dd + 0.25 * r2);
-        whole += w;
-        toward += w * dir;
-        light += w * L;
-        red += w * L.r * dir;
-        green += w * L.g * dir;
-        blue += w * L.b * dir;
+    for (uint base = 0; base < CELLS; base += TILE) {
+        uint i0 = base + local_id;
+        uint i1 = i0 + 32;
+        g_tile_pos[local_id] = cells[CELLS + 1 + i0];
+        g_tile_lit[local_id] = cells[i0].rgb;
+        g_tile_pos[local_id + 32] = cells[CELLS + 1 + i1];
+        g_tile_lit[local_id + 32] = cells[i1].rgb;
+        GroupMemoryBarrierWithGroupSync();
+        if (active) {
+            [unroll(8)]
+            for (uint k = 0; k < TILE; k++) {
+                float4 c = g_tile_pos[k];
+                float3 L = g_tile_lit[k];
+                float3 d = c.xyz - p;
+                float dd = dot(d, d);
+                float w = c.w * rcp(dd + r2);
+                float3 wdir = d * (w * rsqrt(dd + r2_quarter));
+                whole += w;
+                toward += wdir;
+                light += w * L;
+                red += L.r * wdir;
+                green += L.g * wdir;
+                blue += L.b * wdir;
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
     }
-    whole = max(whole, 1e-6);
-    light /= whole;
-    toward /= whole;
-    put(at0, float4(red / whole - light.r * toward, light.r));
-    put(at0 + 1, float4(green / whole - light.g * toward, light.g));
-    put(at0 + 2, float4(blue / whole - light.b * toward, light.b));
+    if (!active) return;
+    float inv_whole = rcp(max(whole, 1e-6));
+    light *= inv_whole;
+    toward *= inv_whole;
+    put(at0, float4(red * inv_whole - light.r * toward, light.r));
+    put(at0 + 1, float4(green * inv_whole - light.g * toward, light.g));
+    put(at0 + 2, float4(blue * inv_whole - light.b * toward, light.b));
 }
 [RootSignature(RS)]
 [numthreads(32, 1, 1)]
-void gather(uint3 at : SV_DispatchThreadID) {
-    // The CPU can record a keep ahead of a gather that executes first.
+void gather(uint3 at : SV_DispatchThreadID, uint local_id : SV_GroupIndex) {
+    // The CPU can record a keep ahead of a gather that executes first. (Uniform across dispatch.)
     if (cells[CELLS].a == 0.0) return;
     float2 size = float2(width, height);
     uint point_at = at.y * PX + at.x;
     float3 p = seen(int2((float2(at.xy) + 0.5) * size / float2(PX, PY)), size);
-    light_at(p, point_at * 3);
+    light_at_tiled(p, point_at * 3, local_id, true);
     // A point shows one surface, its tile may hold more: the bar of a door or a trunk and
     // what is behind. Seen by the point in one frame and missed in the next, a bar took the
     // light of the room behind it, beside the lamps, and flashed as the camera moved. The
@@ -297,15 +317,16 @@ void gather(uint3 at : SV_DispatchThreadID) {
     // The UAV barrier after this dispatch makes the points and flag visible together.
     if (point_at == 0) put(POINTS_READY, float4(1, 0, 0, 0));
 }
-// The listed surfaces' light, shared out evenly: done in the gather by the thread that found
-// it, one bar made all the threads that run together wait for a second walk over the cells.
+// The listed surfaces' light, shared out evenly with groupshared cell tiling.
 [RootSignature(RS)]
 [numthreads(32, 1, 1)]
-void gather_more(uint3 at : SV_DispatchThreadID) {
+void gather_more(uint3 at : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint local_id : SV_GroupIndex) {
     uint count = raw_points.Load(MORE * 16);
-    for (uint i = at.x; i < count; i += PX * PY) {
-        uint4 one = raw_points.Load4((MORE + 1 + i) * 16);
-        light_at(asfloat(one.xyz), one.w);
+    for (uint base = gid.x * 32; base < count; base += PX * PY) {
+        uint idx = base + local_id;
+        bool active = idx < count;
+        uint4 one = active ? raw_points.Load4((MORE + 1 + idx) * 16) : uint4(0, 0, 0, 0);
+        light_at_tiled(asfloat(one.xyz), one.w, local_id, active);
     }
 }
 
@@ -454,16 +475,27 @@ void raise(uint3 at : SV_DispatchThreadID) {
     float noise = frac(52.9829189 * frac(dot(float2(p), float2(0.06711056, 0.00583715))));
     if (strength > 0.0 && px >= 1.5 && c.z < 400.0) {
         float sum = 0.0;
-        const int N = 12;
+        const int N = 8;
+        static const float RADII[8] = {
+            0.25000000, 0.43301270, 0.55901699, 0.66143783,
+            0.75000000, 0.82915620, 0.90138782, 0.96824584
+        };
+        static const float CA = -0.73736888; // cos(2.39996323)
+        static const float SA =  0.67549029; // sin(2.39996323)
+        float2 rot;
+        sincos(noise * 6.2831853, rot.y, rot.x);
+        float inv_r2 = 1.0 / (radius * radius);
+        float bias = 0.004 * c.z + 0.005;
+        [unroll]
         for (int i = 0; i < N; i++) {
-            float a = i * 2.399963 + noise * 6.2831853;
-            float2 o = float2(cos(a), sin(a)) * (sqrt((i + 0.5) / N) * px);
+            float2 o = rot * (RADII[i] * px);
             float3 v = seen(p + int2(round(o)), size) - c;
             float vv = dot(v, v);
-            float over = dot(v, n) - 0.004 * c.z - 0.005;
-            sum += max(over, 0.0) / sqrt(vv + 1e-6) * saturate(1.0 - vv / (radius * radius));
+            float over = dot(v, n) - bias;
+            sum += max(over, 0.0) * rsqrt(vv + 1e-6) * saturate(1.0 - vv * inv_r2);
+            rot = float2(rot.x * CA - rot.y * SA, rot.x * SA + rot.y * CA);
         }
-        open = saturate(1.0 - strength * 2.0 * sum / N);
+        open = saturate(1.0 - strength * (2.0 / N) * sum);
     }
     float3 found;
     // Preserve the title's light until a keep and gather have executed.

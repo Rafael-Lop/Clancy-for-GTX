@@ -1870,18 +1870,29 @@ pub(crate) mod tests {
 
     /// A program of the finished programs' registers, compiled here.
     pub(crate) fn compiled(profile: &str, source: &str) -> Option<Vec<u8>> {
-        const DXC: &str = r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe";
-        if !Path::new(DXC).exists() {
-            eprintln!("skipped: no dxc at {DXC}");
+        let dxc = std::env::var("DXC_PATH")
+            .ok()
+            .filter(|p| !p.is_empty() && Path::new(p).exists())
+            .or_else(|| {
+                [
+                    r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe",
+                    r"E:\dev\msvc\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe",
+                ]
+                .into_iter()
+                .find(|p| Path::new(p).exists())
+                .map(str::to_owned)
+            });
+        let Some(dxc) = dxc else {
+            eprintln!("skipped: no dxc found (set DXC_PATH)");
             return None;
-        }
+        };
         static N: AtomicU64 = AtomicU64::new(0);
         let dir = std::env::temp_dir().join("clancy_pc_render_test");
         std::fs::create_dir_all(&dir).unwrap();
         let name = format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
         let (hlsl, dxil) = (dir.join(format!("{name}.hlsl")), dir.join(format!("{name}.dxil")));
         std::fs::write(&hlsl, source).unwrap();
-        let run = std::process::Command::new(DXC).args(["-T", profile, "-E", "main", "-Fo"]).arg(&dxil).arg(&hlsl).output().unwrap();
+        let run = std::process::Command::new(&dxc).args(["-T", profile, "-E", "main", "-Fo"]).arg(&dxil).arg(&hlsl).output().unwrap();
         assert!(run.status.success(), "dxc: {}", String::from_utf8_lossy(&run.stderr));
         let code = std::fs::read(&dxil).unwrap();
         let _ = (std::fs::remove_file(hlsl), std::fs::remove_file(dxil));

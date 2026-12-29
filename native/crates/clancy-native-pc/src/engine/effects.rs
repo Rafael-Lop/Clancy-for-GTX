@@ -223,6 +223,11 @@ mod focus {
     pub(super) const MADE_FOR: usize = 0xA4;
 }
 
+/// The way was set to nought for the player, and not set back since.
+static TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Without the player's word the way is left as it is: a mod may have set it for its own camera. (Ported from Darner 6c8a855a44 / Tequila PR #370.)
+///
 /// # Safety
 /// The engine keeps its object, or nothing, at `kept`; nobody else is at it.
 unsafe fn focus(kept: usize) {
@@ -233,7 +238,12 @@ unsafe fn focus(kept: usize) {
             return;
         }
         let way = (object + focus::WAY) as *mut u32;
-        let wanted = if left_out(FOCUS) { 0 } else { ((object + focus::MADE_FOR) as *const u32).read() };
+        let wanted = match left_out(FOCUS) {
+            true => 0,
+            false if TAKEN.load(Relaxed) => ((object + focus::MADE_FOR) as *const u32).read(),
+            false => return,
+        };
+        TAKEN.store(left_out(FOCUS), Relaxed);
         if way.read() != wanted {
             way.write(wanted);
         }

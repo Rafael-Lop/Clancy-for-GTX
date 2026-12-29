@@ -389,6 +389,34 @@ impl Mapper {
         }
     }
 
+    /// Flushes and waits synchronously for all pending CPU->GPU copies and tile mappings to complete.
+    pub(super) fn settle_all(&self) {
+        if let Some(c) = &self.carrier {
+            if let Ok(n) = c.sent(|own| self.mapped(own)) {
+                c.wait(n);
+            }
+        }
+        self.settle();
+    }
+
+    /// Runs a synchronous copy closure on the mapper's copy queue while serializing against tile updates,
+    /// waiting for completion before returning. Used by `Space::compact_idle` under GPU idle.
+    pub(super) fn run_sync_copy(&self, run: impl FnOnce(&ID3D12CommandQueue, &ID3D12Fence, u64) -> Result<(), String>) -> Result<(), String> {
+        let _one = self.telling.lock().unwrap_or_else(|e| e.into_inner());
+        let value = {
+            let mut p = self.pending();
+            p.value += 1;
+            p.value - 1
+        };
+        run(&self.queue, &self.fence, value)?;
+        self.told.store(value, Release);
+        if self.done() < value {
+            // SAFETY: our fence; waits synchronously until the copy work finishes.
+            let _ = unsafe { self.fence.SetEventOnCompletion(value, Default::default()) };
+        }
+        Ok(())
+    }
+
     /// The fence's value behind all that was asked for before, which is on its way to the queue.
     fn hurried(&self) -> Result<u64, String> {
         if !self.works.load(Acquire) {

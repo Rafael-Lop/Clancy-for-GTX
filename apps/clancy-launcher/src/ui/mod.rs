@@ -2378,6 +2378,18 @@ impl App {
     /// Applies the validated Clancy for GTX 16xx preset (4 GB or 6 GB) with confirmation dialog.
     pub(super) fn apply_gtx_preset(&mut self, vram_gb: f32) {
         let (ours, game_want) = system::gtx_preset(vram_gb);
+        let label = if vram_gb < 4.5 { "GTX 16xx (4 GB VRAM)" } else { "GTX 16xx (6 GB VRAM)" };
+        let note_key = if vram_gb < 4.5 { "reco_gtx_4gb" } else { "reco_gtx_6gb" };
+        self.apply_gtx_choices(label, note_key, ours, game_want);
+    }
+
+    /// Applies the GTX 1080p Performance preset (FSR Performance + VRS 2x2 + lean RAGE 9 knobs).
+    pub(super) fn apply_gtx_1080p_preset(&mut self) {
+        let (ours, game_want) = system::gtx_1080p_preset();
+        self.apply_gtx_choices("GTX 16xx (1080p Performance)", "reco_gtx_4gb_1080p", ours, game_want);
+    }
+
+    fn apply_gtx_choices(&mut self, label: &str, note_key: &str, ours: system::Choices, game_want: system::Choices) {
         let mut lines = Vec::new();
         let mut changes = Vec::new();
         for (key, want) in ours {
@@ -2391,6 +2403,7 @@ impl App {
                     "stream_budget" => self.t("budget"),
                     "frame_generation" => self.t("framegen"),
                     "sharpening" => self.t("sharp"),
+                    "gtx_vrs" => self.t("gtx_vrs"),
                     "hdr" => self.t("hdr"),
                     "pipelines_all" => self.t("pipelines_all"),
                     "quality_ultra" => self.t("ultra"),
@@ -2408,19 +2421,23 @@ impl App {
         }
         let mut game = Vec::new();
         for (key, want) in game_want {
-            let now = self.game_option(key, "100%");
+            let default = if key.ends_with("_density") { "100%" } else { "default" };
+            let now = self.game_option(key, default);
             if now != want {
-                let name = if key == "crowd_density" { self.t("dens_crowd") } else { self.t("dens_traffic") };
+                let name = match key {
+                    "crowd_density" => self.t("dens_crowd"),
+                    "traffic_density" => self.t("dens_traffic"),
+                    _ => key,
+                };
                 lines.push(format!("{name}: {now}  ->  {want}"));
                 game.push((key, want));
             }
         }
-        let label = if vram_gb < 4.5 { "GTX 16xx (4 GB VRAM)" } else { "GTX 16xx (6 GB VRAM)" };
         if changes.is_empty() && game.is_empty() {
             self.say(fmt(self.t("m_reco_same"), &[label]), Kind::Info);
             return;
         }
-        let note = self.t(if vram_gb < 4.5 { "reco_gtx_4gb" } else { "reco_gtx_6gb" });
+        let note = self.t(note_key);
         self.ask_picks(fmt(self.t("m_reco"), &[label, &format!("{note}\n\n{PICKS}")]), lines, Then::Reco(changes, game));
     }
 
@@ -2716,6 +2733,12 @@ impl App {
             "texture_upgrades" => std::iter::once(("default".to_owned(), t("v_upgrades_default")))
                 .chain(["10", "20", "40"].iter().map(|v| ((*v).to_owned(), (*v).to_owned())))
                 .collect(),
+            "gtx_vrs" => vec![
+                ("auto".into(), t("v_vrs_auto")),
+                ("off".into(), t("v_vrs_off")),
+                ("balanced".into(), t("v_vrs_balanced")),
+                ("performance".into(), t("v_vrs_performance")),
+            ],
             "input" => vec![("auto".into(), t("v_auto")), ("mnk".into(), t("v_mnk")), ("pad".into(), t("v_pad"))],
             "mouse_sens" => ["0.5", "0.75", "1.0", "1.25", "1.5", "2.0"]
                 .iter()

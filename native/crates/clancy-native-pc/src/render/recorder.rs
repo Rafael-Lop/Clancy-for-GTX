@@ -628,6 +628,7 @@ struct Fixed {
     bounds: Option<[u32; 2]>,
     topology: Option<i32>,
     index: Option<(u64, u32, bool)>,
+    shading_rate: Option<i32>,
 }
 
 /// See the module.
@@ -1151,12 +1152,12 @@ impl Recorder {
             let list = self.list();
             self.mark_draw();
             let role = self.role();
-            let mut fixed = self.fixed_state(&list, made, work);
+            let mut fixed = self.fixed_state(&list, made, work, quad);
             if role == Some(Role::MirrorSky) {
                 self.no_draw_next();
             }
             if role == Some(Role::MirrorSky) && fixed.is_some() && self.light_mirror(&list) {
-                fixed = self.bind_targets(&list).ok().and_then(|()| self.fixed_state(&list, made, work));
+                fixed = self.bind_targets(&list).ok().and_then(|()| self.fixed_state(&list, made, work, quad));
             }
             let Some(work) = fixed else {
                 r.counts.left_out.fetch_add(1, Relaxed);
@@ -1720,10 +1721,18 @@ impl Recorder {
     }
 
     /// The viewport, scissor, factors, vertex and index buffers and the topology of a draw; the draw as the card has to make it.
-    unsafe fn fixed_state(&mut self, list: &ID3D12GraphicsCommandList7, made: &Made, work: Work) -> Option<Work> {
+    unsafe fn fixed_state(&mut self, list: &ID3D12GraphicsCommandList7, made: &Made, work: Work, quad: u32) -> Option<Work> {
         let r = self.shared();
         // SAFETY: the caller's; plain settings on a list of ours, with values on our stack.
         unsafe {
+            let vrs_mode = super::vrs::mode();
+            if vrs_mode != super::vrs::VrsMode::Off {
+                let desired = super::vrs::rate_for(vrs_mode, &self.bound, quad);
+                if self.fixed.shading_rate.unwrap_or(D3D12_SHADING_RATE_1X1.0) != desired.0 {
+                    self.fixed.shading_rate = Some(desired.0);
+                    list.RSSetShadingRate(desired, None);
+                }
+            }
             let viewport: [u32; 6] = ctx!(self, at::VIEWPORT);
             if self.fixed.viewport != Some(viewport) {
                 self.fixed.viewport = Some(viewport);

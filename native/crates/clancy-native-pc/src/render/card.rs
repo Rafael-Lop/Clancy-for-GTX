@@ -29,6 +29,8 @@ struct Can {
     in_place: bool,
     /// Where a pixel lies in its triangle. (Programs for cards that may lack it are made without: `clancy_native_pack::set_card`.)
     barycentrics: bool,
+    /// Variable Rate Shading tier (Turing GTX 16xx supports Tier 2).
+    vrs: i32,
 }
 
 /// What the device says about one group of what it can; noughts if it does not know the group.
@@ -98,6 +100,7 @@ impl Intel {
 static INTEL: OnceLock<Option<Intel>> = OnceLock::new();
 static BLACKWELL: OnceLock<bool> = OnceLock::new();
 static RDNA4: OnceLock<bool> = OnceLock::new();
+static VRS_TIER: OnceLock<i32> = OnceLock::new();
 
 #[cfg(test)]
 thread_local! {
@@ -124,6 +127,11 @@ pub(super) fn blackwell() -> bool {
 /// Whether the renderer's card is an AMD RX 9000 (RDNA 4) card.
 pub(super) fn rdna4() -> bool {
     RDNA4.get().copied().unwrap_or(false)
+}
+
+/// Variable Rate Shading tier of the renderer's card (0 = unsupported, 1 = Tier 1, 2 = Tier 2).
+pub(super) fn vrs_tier() -> i32 {
+    VRS_TIER.get().copied().unwrap_or(0)
 }
 
 /// Which of Intel's cards the renderer's is, if it is one with Intel's own driver: not under Wine. (Nobody's until there is one.)
@@ -162,6 +170,7 @@ impl Can {
                 barriers: asked::<D3D12_FEATURE_DATA_D3D12_OPTIONS12>(device, D3D12_FEATURE_D3D12_OPTIONS12).EnhancedBarriersSupported.as_bool(),
                 in_place: cvv::there(device, vendor),
                 barycentrics: asked::<D3D12_FEATURE_DATA_D3D12_OPTIONS3>(device, D3D12_FEATURE_D3D12_OPTIONS3).BarycentricsSupported.as_bool(),
+                vrs: asked::<D3D12_FEATURE_DATA_D3D12_OPTIONS6>(device, D3D12_FEATURE_D3D12_OPTIONS6).VariableShadingRateTier.0,
             }
         }
     }
@@ -281,6 +290,7 @@ fn not_short_margin() -> u64 {
 }
 
 static IS_SHORT: AtomicBool = AtomicBool::new(false);
+static WAS_SHORT: AtomicBool = AtomicBool::new(false);
 /// With less than this left there is no room even for what is about to be wanted.
 const FULL: u64 = 256 << 20;
 static IS_FULL: AtomicBool = AtomicBool::new(false);
@@ -293,7 +303,11 @@ pub(super) fn look() {
     let refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|until| Instant::now() < until);
     let was = IS_SHORT.load(Relaxed);
     let there = memory_used();
-    IS_SHORT.store(refused || there.is_some_and(|[used, room]| is_short(was, used, room)), Relaxed);
+    let short = refused || there.is_some_and(|[used, room]| is_short(was, used, room));
+    if short {
+        WAS_SHORT.store(true, Relaxed);
+    }
+    IS_SHORT.store(short, Relaxed);
     IS_FULL.store(refused || there.is_some_and(|[used, room]| is_full(used, room)), Relaxed);
 }
 
@@ -319,6 +333,7 @@ pub(super) fn again<T>(mut make: impl FnMut() -> windows::core::Result<T>, give:
         return first;
     }
     *REFUSED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now() + KEPT);
+    WAS_SHORT.store(true, Relaxed);
     IS_SHORT.store(true, Relaxed);
     give();
     let second = make();
@@ -332,6 +347,29 @@ pub(super) fn again<T>(mut make: impl FnMut() -> windows::core::Result<T>, give:
 /// Whether the card's memory is short: what is only kept for the next one who might want it goes back at once then.
 pub(super) fn short() -> bool {
     IS_SHORT.load(Relaxed)
+}
+
+/// Whether the card's memory has been short (or refused) at any point since the renderer started.
+pub(super) fn was_short() -> bool {
+    WAS_SHORT.load(Relaxed)
+}
+
+/// Both DXGI memory segments: `[[local_budget, local_usage], [non_local_budget, non_local_usage]]`.
+pub(super) fn groups() -> Option<[[u64; 2]; 2]> {
+    let [used, room] = memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)?;
+    let [beside, non_local_room] = memory_of(DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)?;
+    Some([[room, used], [non_local_room, beside]])
+}
+
+/// Whether the card shares the processor's own memory (`UMA`, or DXGI exposes no separate non-local segment).
+/// BIOS-carveout APUs report a non-zero dedicated carveout alongside `non_local_room == 0`.
+pub(super) fn shares_memory_of(uma: bool, groups: Option<[[u64; 2]; 2]>) -> bool {
+    uma || groups.is_some_and(|[_, [non_local_room, _]]| non_local_room == 0)
+}
+
+/// Whether the active card shares system memory (UMA or BIOS-carveout APU without separate non-local segment).
+pub(super) fn is_uma() -> bool {
+    shares_memory_of(shares_memory(), groups())
 }
 
 /// Whether empty heaps for buffers are too much to keep. A card with little memory gives them back as soon as it is [`short`];
@@ -608,8 +646,9 @@ pub(super) fn make() -> Result<(), String> {
             }
         };
         let vram_tier = tier_for(said.DedicatedVideoMemory as u64);
+        let _ = VRS_TIER.set(can.vrs);
         tracing::info!("PC renderer: the card: {name}, {} MiB ({vram_tier:?}), driver {version}; {can:x?}", said.DedicatedVideoMemory >> 20);
-        renewed::drawn_with(said.VendorId, &name, driver, crate::panels::on_wine());
+        renewed::drawn_with(said.VendorId, &name, driver, crate::panels::on_wine(), can.rays >= D3D12_RAYTRACING_TIER_1_1.0);
         if let Some(kind) = *RADEON.get_or_init(|| Radeon::of(said.VendorId, said.DeviceId)) {
             tracing::info!("PC renderer: one of AMD's cards ({kind:?}, {:#06x}): made for with the care its driver wants", said.DeviceId);
         }
@@ -684,12 +723,21 @@ mod tests {
     #[test]
     fn a_card_that_is_not_enough_is_told_all_it_lacks() {
         assert_eq!(Can::default().lacks().len(), 5);
-        let enough = Can { model: 0x66, binding: 3, tiles: 2, mesh: 10, rays: 11, barriers: true, in_place: true, barycentrics: true };
+        let enough = Can { model: 0x66, binding: 3, tiles: 2, mesh: 10, rays: 11, barriers: true, in_place: true, barycentrics: true, vrs: 2 };
         assert_eq!(enough.lacks(), Vec::<&str>::new());
         assert_eq!(Can { mesh: 0, barriers: false, ..enough }.lacks().iter().map(|l| &l[..6]).collect::<Vec<_>>(), ["mesh s", "enhanc"]);
         assert!([0, 10].iter().all(|&rays| Can { rays, ..enough }.lacks().is_empty()), "with ray tracing off");
         assert!(Can { barycentrics: false, ..enough }.lacks().is_empty(), "programs are made without");
         assert!(Can { in_place: false, ..enough }.lacks().is_empty(), "what the processor writes goes by copies there");
+    }
+
+    #[test]
+    fn unified_memory_cards_are_detected_with_or_without_a_bios_carveout() {
+        assert!(!shares_memory_of(false, Some([[7 << 30, 2 << 30], [15 << 30, 1 << 30]])));
+        assert!(!shares_memory_of(false, None));
+        assert!(shares_memory_of(true, None));
+        assert!(shares_memory_of(true, Some([[2 << 30, 1 << 30], [14 << 30, 0]])));
+        assert!(shares_memory_of(false, Some([[8 << 30, 5 << 30], [0, 0]])));
     }
 
     #[test]

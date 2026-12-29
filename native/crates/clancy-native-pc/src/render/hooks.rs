@@ -1053,6 +1053,33 @@ extern "system" fn frame_ends() -> u64 {
             s.sheets.lock().unwrap_or_else(|e| e.into_inner()).frame(r);
         });
         s.r.frame();
+        // Clancy for GTX: during a single brief GPU-idle window at frame end, physically reclaim
+        // console-overwritten stale RTs and/or compact sparse non-ReBAR space heaps to eliminate VRAM spill.
+        let (reclaim_rts, _reclaim_rt_bytes) = s.r.textures.reclaimable_overwritten();
+        let do_compact = s.r.space.should_compact();
+        if !reclaim_rts.is_empty() || do_compact {
+            let began = std::time::Instant::now();
+            let mut rt_done = (0usize, 0u64);
+            let mut sp_done = (0usize, 0u64);
+            let ran = s.lists.with_idle(std::time::Duration::from_secs(1), || {
+                if !reclaim_rts.is_empty() {
+                    rt_done = s.r.textures.release_overwritten(&reclaim_rts, &s.r.views);
+                }
+                if do_compact {
+                    sp_done = s.r.space.compact_idle(16);
+                }
+            });
+            if ran && (rt_done.0 > 0 || sp_done.0 > 0) {
+                tracing::info!(
+                    "PC renderer: [GTX-VRAM] reclaimed {} overwritten RTs ({} MiB) + compacted {} space heaps ({} MiB) in {:.1} ms",
+                    rt_done.0,
+                    rt_done.1 >> 20,
+                    sp_done.0,
+                    sp_done.1 >> 20,
+                    began.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+        }
         if super::strayed::take_reclaim()
             && let Some([used, room, _]) = super::card::memory()
             && used + super::strayed::RECLAIM_ROOM <= room
@@ -1193,13 +1220,14 @@ impl State {
                     let moved = super::strayed::bytes() >> 20;
                     let behind = super::limit::behind_bytes() >> 20;
                     let left_files = super::limit::left_for_files([used, room]) >> 20;
-                    let (sp_live, sp_heaps, sp_empty, sp_half, sp_mirror) = r.space.gtx_diag();
-                    let (tex_mib, tex_demoted) = r.textures.gtx_diag();
+                    let (sp_live, sp_heaps, sp_empty, sp_half, sp_mirror, sp_compact) = r.space.gtx_diag();
+                    let (tex_mib, tex_demoted, tex_reclaimed) = r.textures.gtx_diag();
                     let (fc_all, fc_free) = r.views.files.memory();
                     let (fb_all, _) = r.views.files.memory_beside();
                     let auto_tex = crate::engine::texture_relief::line().unwrap_or_else(|| "off/0".into());
+                    let vrs_label = super::vrs::mode().label();
                     tracing::info!(
-                        "PC renderer: [GTX-DIAG] tier={tier:?} vram={}/{}MiB moved={moved}MiB shared={}MiB | behind={behind}MiB left_files={left_files:+}MiB relief={} short={} | space={sp_live}/{sp_heaps}MiB(empty={sp_empty},half={sp_half},mirror={}) | tex={tex_mib}MiB(demoted={tex_demoted}MiB) | files_card={}MiB(free={}MiB) files_beside={}MiB | auto_tex={auto_tex}",
+                        "PC renderer: [GTX-DIAG] tier={tier:?} vram={}/{}MiB moved={moved}MiB shared={}MiB | behind={behind}MiB left_files={left_files:+}MiB relief={} short={} vrs={vrs_label} | space={sp_live}/{sp_heaps}MiB(empty={sp_empty},half={sp_half},mirror={},compact={sp_compact}MiB) | tex={tex_mib}MiB(demoted={tex_demoted}MiB,reclaimed={tex_reclaimed}MiB) | files_card={}MiB(free={}MiB) files_beside={}MiB | auto_tex={auto_tex}",
                         used >> 20,
                         room >> 20,
                         shared >> 20,

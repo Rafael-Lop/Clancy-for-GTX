@@ -49,6 +49,16 @@ static TILED_SHADOWS: Program = (0x191e_caed_66ee_a3b1, &[include_bytes!("../../
 /// For NVIDIA's cards on Windows alone, and not where the driver makes it wrong ([`sun_holds`]).
 static SUN_ON_NVIDIA: Program = (0xab54_55fc_6abb_804f, &[include_bytes!("../../shaders/programs/ab5455fc6abb804f.dxil")]);
 
+/// For cards without DXR 1.1 ray tracing (e.g., GTX 16xx) when `estimate_raise` replaces diffuse GI:
+/// skips wasted diffuse-history/nearby/round gathers while preserving exact depth/normal/meta/spec/trans/half outputs.
+static GTX_FAST_GI: Program = (
+    0x34fb_51b8_a031_2e82,
+    &[
+        include_bytes!("../../shaders/programs/34fb51b8a0312e82.nort.tabled.dxil"),
+        include_bytes!("../../shaders/programs/34fb51b8a0312e82.nort.dxil"),
+    ],
+);
+
 macro_rules! lamps {
     ($($hash:literal $name:literal: $one:literal, $other:literal);* $(;)?) => {
         [$(($hash, &[
@@ -81,6 +91,18 @@ fn plain_lamps() -> bool {
     })
 }
 
+/// `CLANCY_GTX_FAST_GI=0`: the pack's own full GI temporal shader runs even on non-RT cards.
+fn gtx_fast_gi() -> bool {
+    static IS: OnceLock<bool> = OnceLock::new();
+    *IS.get_or_init(|| {
+        let is = !is_off(std::env::var("CLANCY_GTX_FAST_GI").ok().as_deref());
+        if !is {
+            tracing::info!("PC renderer: no-RT fast GI shader disabled (CLANCY_GTX_FAST_GI=0)");
+        }
+        is
+    })
+}
+
 fn is_off(value: Option<&str>) -> bool {
     value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
@@ -91,10 +113,12 @@ static RADV: AtomicBool = AtomicBool::new(false);
 static SHORT_OF_MEMORY: AtomicBool = AtomicBool::new(false);
 /// The renderer's card and its driver are such that [`SUN_ON_NVIDIA`] runs.
 static SUN: AtomicBool = AtomicBool::new(false);
+/// The renderer's card has no DXR 1.1 ray tracing, so [`GTX_FAST_GI`] runs.
+static NO_RAYS_GI: AtomicBool = AtomicBool::new(false);
 
-/// Says what the renderer draws with: the maker of its card, its name and driver (as Windows counts them), and whether this is Wine. Before the first
-/// program is asked for.
-pub(super) fn drawn_with(vendor: u32, name: &str, driver: u64, wine: bool) {
+/// Says what the renderer draws with: the maker of its card, its name and driver (as Windows counts them), whether this is Wine, and whether it traces rays.
+/// Before the first program is asked for.
+pub(super) fn drawn_with(vendor: u32, name: &str, driver: u64, wine: bool, traces: bool) {
     let short = vendor == NVIDIA && !wine && super::mfg::classify_adapter_description(name) == super::mfg::Arch::Blackwell && runs_out(driver);
     SHORT_OF_MEMORY.store(short, Relaxed);
     if short {
@@ -105,6 +129,11 @@ pub(super) fn drawn_with(vendor: u32, name: &str, driver: u64, wine: bool) {
         tracing::info!("PC renderer: an AMD card under Wine: the animation graphs' program is our own");
     }
     SUN.store(sun_holds(vendor, name, driver, wine), Relaxed);
+    let fast_gi = !traces && gtx_fast_gi();
+    NO_RAYS_GI.store(fast_gi, Relaxed);
+    if fast_gi {
+        tracing::info!("PC renderer: no hardware DXR 1.1 rays: using Clancy for GTX fast GI shader 34fb51b8a0312e82 (CLANCY_GTX_FAST_GI=0 disables)");
+    }
 }
 
 /// Whether an NVIDIA driver is one of 616.00 to 620.99 (32.0.16.1692 is 616.92).
@@ -179,6 +208,7 @@ fn here() -> impl Iterator<Item = &'static Program> {
     all(RADV.load(Relaxed), plain_lamps())
         .chain(SHORT_OF_MEMORY.load(Relaxed).then_some(&TILED_SHADOWS))
         .chain(SUN.load(Relaxed).then_some(&SUN_ON_NVIDIA))
+        .chain(NO_RAYS_GI.load(Relaxed).then_some(&GTX_FAST_GI))
 }
 
 /// Those that run in the place of the pack's.
