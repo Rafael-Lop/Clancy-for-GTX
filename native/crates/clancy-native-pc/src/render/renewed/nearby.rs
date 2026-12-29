@@ -425,11 +425,11 @@ fn gtx_fast_gi_matches_psv0_and_non_diffuse_outputs() {
     ) else {
         return;
     };
-    let (hash, forms) = super::GTX_FAST_GI;
+    let (hash, forms) = super::GTX_FAST_GI[0];
     assert_eq!(super::declared(forms[0]), super::declared(&full_tabled), "tabled PSV0 mismatch");
     assert_eq!(super::declared(forms[1]), super::declared(&full_plain), "non-tabled PSV0 mismatch");
-    assert!(super::on(std::iter::once(&super::GTX_FAST_GI), hash, super::super::desc::Stage::Compute, &full_tabled).is_some());
-    assert!(super::on(std::iter::once(&super::GTX_FAST_GI), hash, super::super::desc::Stage::Compute, &full_plain).is_some());
+    assert!(super::on(super::GTX_FAST_GI.iter(), hash, super::super::desc::Stage::Compute, &full_tabled).is_some());
+    assert!(super::on(super::GTX_FAST_GI.iter(), hash, super::super::desc::Stage::Compute, &full_plain).is_some());
     assert!(super::of(hash, super::super::desc::Stage::Compute, &full_tabled).is_none());
 
     let Some(gpu) = Gpu::get() else { return };

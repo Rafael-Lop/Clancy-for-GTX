@@ -572,16 +572,21 @@ fn copies(device: &ID3D12Device, depth: &ID3D12Resource, vectors: &ID3D12Resourc
 
 /// Copies the frame's depth and movements behind what is in `list`, which is open.
 pub(super) fn copy(list: &ID3D12GraphicsCommandList7, depth: &Tex, vectors: &Tex) -> Result<Arc<Copies>, String> {
+    copy_with_motion(list, depth, &vectors.resource)
+}
+
+/// Same as [`copy`], reading motion vectors from `motion` (e.g. NaN/Inf-sanitized copy from `clean::clean`).
+pub(super) fn copy_with_motion(list: &ID3D12GraphicsCommandList7, depth: &Tex, motion: &ID3D12Resource) -> Result<Arc<Copies>, String> {
     let mut device: Option<ID3D12Device> = None;
     // SAFETY: a plain question.
     unsafe { depth.resource.GetDevice(&mut device) }.map_err(err("the card of a texture"))?;
-    let copies = copies(&device.ok_or("a texture without a card")?, &depth.resource, &vectors.resource)?;
+    let copies = copies(&device.ok_or("a texture without a card")?, &depth.resource, motion)?;
     let ours = [&copies.depth, &copies.vectors];
     // SAFETY: an open list; the engine's two textures are at home, where copies read them, and kept with it; ours are kept long enough ([`LEFT`]).
     unsafe {
         turn(list, &ours, Lie::Home, Lie::CopiedInto);
         list.CopyResource(&copies.depth, &depth.resource);
-        list.CopyResource(&copies.vectors, &vectors.resource);
+        list.CopyResource(&copies.vectors, motion);
         turn(list, &ours, Lie::CopiedInto, Lie::Home);
     }
     Ok(copies)
@@ -590,10 +595,15 @@ pub(super) fn copy(list: &ID3D12GraphicsCommandList7, depth: &Tex, vectors: &Tex
 /// The upscaler's work is in `list`, which is open: the frame's depth and movements are copied behind it. Nothing, if nobody wants them.
 /// [`recorded`] has to follow.
 pub(super) fn copied(list: &ID3D12GraphicsCommandList7, depth: &Tex, vectors: &Tex, said: Said) -> Option<Inputs> {
+    copied_with_motion(list, depth, &vectors.resource, said)
+}
+
+/// Same as [`copied`], reading motion vectors from `motion` (e.g. sanitized motion vectors from `clean::clean`).
+pub(super) fn copied_with_motion(list: &ID3D12GraphicsCommandList7, depth: &Tex, motion: &ID3D12Resource, said: Said) -> Option<Inputs> {
     if !matches!(wanted(), Ok(1..)) && super::streamline::wants() == 0 && !super::warp::wanted() {
         return None;
     }
-    let copies = match copy(list, depth, vectors) {
+    let copies = match copy_with_motion(list, depth, motion) {
         Ok(copies) => copies,
         Err(why) => {
             give_up(stands().1, why);

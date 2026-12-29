@@ -1053,61 +1053,71 @@ extern "system" fn frame_ends() -> u64 {
             s.sheets.lock().unwrap_or_else(|e| e.into_inner()).frame(r);
         });
         s.r.frame();
-        // Clancy for GTX: during a single brief GPU-idle window at frame end, physically reclaim
-        // console-overwritten stale RTs and/or compact sparse non-ReBAR space heaps to eliminate VRAM spill.
+        // Clancy for GTX + upstream v3.1.6: unify overwritten RT physical release, sparse space-heap
+        // compaction, and hot-RT residency promotion into a SINGLE GPU-idle window at frame end so
+        // we never pay two back-to-back GPU stalls and hot RTs reclaim freed GDDR6 immediately.
         let (reclaim_rts, _reclaim_rt_bytes) = s.r.textures.reclaimable_overwritten();
-        let do_compact = s.r.space.should_compact();
-        if !reclaim_rts.is_empty() || do_compact {
+        let mem = super::card::memory();
+        let outside = super::strayed::bytes();
+        let do_residency = mem.is_some_and(|[used, room, _]| super::strayed::take_reclaim_if_needed(outside, used, room));
+        let do_compact = s.r.space.should_compact() || (do_residency && s.r.space.can_piggyback_compact());
+        if !reclaim_rts.is_empty() || do_compact || do_residency {
+            let hot_window = if matches!(super::card::tier(), super::card::VramTier::Small4Gb) { 180 } else { 300 };
             let began = std::time::Instant::now();
             let mut rt_done = (0usize, 0u64);
             let mut sp_done = (0usize, 0u64);
-            let ran = s.lists.with_idle(std::time::Duration::from_secs(1), || {
+            let mut res_done = (0usize, 0u64);
+            let mut tex_count = 0usize;
+            let mut cold_count = 0usize;
+            let mut ray_count = 0usize;
+            let timeout = if do_residency { std::time::Duration::from_secs(2) } else { std::time::Duration::from_secs(1) };
+            let ran = s.lists.with_idle(timeout, || {
                 if !reclaim_rts.is_empty() {
                     rt_done = s.r.textures.release_overwritten(&reclaim_rts, &s.r.views);
                 }
                 if do_compact {
                     sp_done = s.r.space.compact_idle(16);
                 }
+                if do_residency {
+                    // Split AFTER overwritten RTs are released so dead targets aren't promoted.
+                    let (mut items, cold) = s.r.textures.split_pageables(super::stale::now(), hot_window);
+                    tex_count = items.len();
+                    cold_count = cold.len();
+                    items.extend(s.r.rays.pageables());
+                    ray_count = items.len() - tex_count;
+                    res_done = super::strayed::reclaim_pageables(&s.r.device, &items, &cold);
+                }
             });
-            if ran && (rt_done.0 > 0 || sp_done.0 > 0) {
-                tracing::info!(
-                    "PC renderer: [GTX-VRAM] reclaimed {} overwritten RTs ({} MiB) + compacted {} space heaps ({} MiB) in {:.1} ms",
-                    rt_done.0,
-                    rt_done.1 >> 20,
-                    sp_done.0,
-                    sp_done.1 >> 20,
-                    began.elapsed().as_secs_f64() * 1000.0
-                );
-            }
-        }
-        if super::strayed::take_reclaim()
-            && let Some([used, room, _]) = super::card::memory()
-            && used + super::strayed::RECLAIM_ROOM <= room
-        {
-            let outside = super::strayed::bytes();
-            if outside >= super::strayed::RECLAIM_OUTSIDE {
-                let mut items = s.r.textures.active_pageables();
-                let tex_count = items.len();
-                items.extend(s.r.rays.pageables());
-                let ray_count = items.len() - tex_count;
-                let began = std::time::Instant::now();
-                let mut done = (0usize, 0u64);
-                let ran = s.lists.with_idle(std::time::Duration::from_secs(2), || {
-                    done = super::strayed::reclaim_pageables(&s.r.device, &items);
-                });
-                if ran {
+            let elapsed_ms = began.elapsed().as_secs_f64() * 1000.0;
+            if ran {
+                if rt_done.0 > 0 || sp_done.0 > 0 {
                     tracing::info!(
-                        "PC renderer: {} MiB still outside the card after textures moved: reclaimed residency for {} of {} active textures and {} ray heaps ({} MiB) in {:.1} ms",
+                        "PC renderer: [GTX-VRAM] reclaimed {} overwritten RTs ({} MiB) + compacted {} space heaps ({} MiB) in {:.1} ms",
+                        rt_done.0,
+                        rt_done.1 >> 20,
+                        sp_done.0,
+                        sp_done.1 >> 20,
+                        elapsed_ms
+                    );
+                }
+                if do_residency
+                    && let Some([used, room, _]) = mem
+                {
+                    tracing::info!(
+                        "PC renderer: {} MiB outside the card ({} of {} MiB used): reclaimed residency for {} of {} hot textures and {} ray heaps ({} MiB; {} cold lowered) in {:.1} ms",
                         outside >> 20,
-                        done.0,
+                        used >> 20,
+                        room >> 20,
+                        res_done.0,
                         tex_count,
                         ray_count,
-                        done.1 >> 20,
-                        began.elapsed().as_secs_f64() * 1000.0
+                        res_done.1 >> 20,
+                        cold_count,
+                        elapsed_ms
                     );
-                } else {
-                    tracing::warn!("PC renderer: skipped residency reclaim: queues did not drain in time");
                 }
+            } else if do_residency {
+                tracing::warn!("PC renderer: skipped residency reclaim: queues did not drain in time");
             }
         }
         super::frames::ends(s.r.counts.draws.load(Relaxed));

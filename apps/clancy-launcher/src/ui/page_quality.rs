@@ -34,17 +34,20 @@ impl App {
             Some(_) => self.recommend(false, false),
             None => {}
         }
-        // Dedicated Clancy for GTX 16xx quick-reference & 1-click preset card (4 GB 720p / 4 GB 1080p / 6 GB 1080p).
-        let (mut apply4, mut apply4_1080, mut apply6) = (false, false, false);
+        // Dedicated Clancy for GTX 16xx quick-reference & 1-click preset card (4 GB 720p / 4 GB 936p / 4 GB 1080p / 6 GB 1080p).
+        let (mut apply4, mut apply4_936, mut apply4_1080, mut apply6) = (false, false, false, false);
         card_below(ui, self.t("gtx_guide_title"), self.t("gtx_guide_note"), None, |ui| {
             ui.horizontal_wrapped(|ui| {
                 apply4 = button(ui, self.t("b_gtx_4gb"), false, 148.0, 30.0).clicked();
-                apply4_1080 = button(ui, self.t("b_gtx_4gb_1080p"), false, 176.0, 30.0).clicked();
+                apply4_936 = button(ui, self.t("b_gtx_4gb_936p"), false, 168.0, 30.0).clicked();
+                apply4_1080 = button(ui, self.t("b_gtx_4gb_1080p"), false, 172.0, 30.0).clicked();
                 apply6 = button(ui, self.t("b_gtx_6gb"), false, 148.0, 30.0).clicked();
             });
         });
         if apply4 {
             self.apply_gtx_preset(4.0);
+        } else if apply4_936 {
+            self.apply_gtx_936p_preset();
         } else if apply4_1080 {
             self.apply_gtx_1080p_preset();
         } else if apply6 {
@@ -355,6 +358,7 @@ impl App {
         self.picker_card(ui, "stream_budget", "budget", "budget_note", true);
         self.picker_card(ui, "texture_upgrades", "upgrades", "upgrades_note", true);
         self.picker_card(ui, "gtx_vrs", "gtx_vrs", "gtx_vrs_note", true);
+        self.toggle_card(ui, "gtx_async_compute", "gtx_async_compute", "gtx_async_compute_note", true);
         head(ui, self.t("grp_ultra"), false);
         let was_ultra = self.s.on("quality_ultra");
         self.toggle_card(ui, "quality_ultra", "ultra", "ultra_note", true);

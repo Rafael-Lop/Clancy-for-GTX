@@ -31,6 +31,8 @@ struct Can {
     barycentrics: bool,
     /// Variable Rate Shading tier (Turing GTX 16xx supports Tier 2).
     vrs: i32,
+    /// Hardware Shading Rate Image tile size in pixels (16 on Turing; 0 when Tier < 2).
+    vrs_tile: u32,
 }
 
 /// What the device says about one group of what it can; noughts if it does not know the group.
@@ -101,6 +103,7 @@ static INTEL: OnceLock<Option<Intel>> = OnceLock::new();
 static BLACKWELL: OnceLock<bool> = OnceLock::new();
 static RDNA4: OnceLock<bool> = OnceLock::new();
 static VRS_TIER: OnceLock<i32> = OnceLock::new();
+static VRS_TILE_SIZE: OnceLock<u32> = OnceLock::new();
 
 #[cfg(test)]
 thread_local! {
@@ -132,6 +135,11 @@ pub(super) fn rdna4() -> bool {
 /// Variable Rate Shading tier of the renderer's card (0 = unsupported, 1 = Tier 1, 2 = Tier 2).
 pub(super) fn vrs_tier() -> i32 {
     VRS_TIER.get().copied().unwrap_or(0)
+}
+
+/// Hardware Shading Rate Image tile size in pixels (typically 16 on Turing+ Tier 2, 0 if unsupported).
+pub(super) fn vrs_tile_size() -> u32 {
+    VRS_TILE_SIZE.get().copied().unwrap_or(0)
 }
 
 /// Which of Intel's cards the renderer's is, if it is one with Intel's own driver: not under Wine. (Nobody's until there is one.)
@@ -170,7 +178,18 @@ impl Can {
                 barriers: asked::<D3D12_FEATURE_DATA_D3D12_OPTIONS12>(device, D3D12_FEATURE_D3D12_OPTIONS12).EnhancedBarriersSupported.as_bool(),
                 in_place: cvv::there(device, vendor),
                 barycentrics: asked::<D3D12_FEATURE_DATA_D3D12_OPTIONS3>(device, D3D12_FEATURE_D3D12_OPTIONS3).BarycentricsSupported.as_bool(),
-                vrs: asked::<D3D12_FEATURE_DATA_D3D12_OPTIONS6>(device, D3D12_FEATURE_D3D12_OPTIONS6).VariableShadingRateTier.0,
+                vrs: {
+                    let opts6 = asked::<D3D12_FEATURE_DATA_D3D12_OPTIONS6>(device, D3D12_FEATURE_D3D12_OPTIONS6);
+                    opts6.VariableShadingRateTier.0
+                },
+                vrs_tile: {
+                    let opts6 = asked::<D3D12_FEATURE_DATA_D3D12_OPTIONS6>(device, D3D12_FEATURE_D3D12_OPTIONS6);
+                    if opts6.VariableShadingRateTier.0 >= D3D12_VARIABLE_SHADING_RATE_TIER_2.0 {
+                        opts6.ShadingRateImageTileSize
+                    } else {
+                        0
+                    }
+                },
             }
         }
     }
@@ -647,6 +666,7 @@ pub(super) fn make() -> Result<(), String> {
         };
         let vram_tier = tier_for(said.DedicatedVideoMemory as u64);
         let _ = VRS_TIER.set(can.vrs);
+        let _ = VRS_TILE_SIZE.set(can.vrs_tile);
         tracing::info!("PC renderer: the card: {name}, {} MiB ({vram_tier:?}), driver {version}; {can:x?}", said.DedicatedVideoMemory >> 20);
         renewed::drawn_with(said.VendorId, &name, driver, crate::panels::on_wine(), can.rays >= D3D12_RAYTRACING_TIER_1_1.0);
         if let Some(kind) = *RADEON.get_or_init(|| Radeon::of(said.VendorId, said.DeviceId)) {
@@ -723,7 +743,7 @@ mod tests {
     #[test]
     fn a_card_that_is_not_enough_is_told_all_it_lacks() {
         assert_eq!(Can::default().lacks().len(), 5);
-        let enough = Can { model: 0x66, binding: 3, tiles: 2, mesh: 10, rays: 11, barriers: true, in_place: true, barycentrics: true, vrs: 2 };
+        let enough = Can { model: 0x66, binding: 3, tiles: 2, mesh: 10, rays: 11, barriers: true, in_place: true, barycentrics: true, vrs: 2, vrs_tile: 16 };
         assert_eq!(enough.lacks(), Vec::<&str>::new());
         assert_eq!(Can { mesh: 0, barriers: false, ..enough }.lacks().iter().map(|l| &l[..6]).collect::<Vec<_>>(), ["mesh s", "enhanc"]);
         assert!([0, 10].iter().all(|&rays| Can { rays, ..enough }.lacks().is_empty()), "with ray tracing off");

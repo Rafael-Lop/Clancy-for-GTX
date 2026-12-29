@@ -2383,7 +2383,13 @@ impl App {
         self.apply_gtx_choices(label, note_key, ours, game_want);
     }
 
-    /// Applies the GTX 1080p Performance preset (FSR Performance + VRS 2x2 + lean RAGE 9 knobs).
+    /// Applies the GTX 936p Quality preset (1664x936 FSR Quality + Adaptive VRS Tier 2 + Async Compute).
+    pub(super) fn apply_gtx_936p_preset(&mut self) {
+        let (ours, game_want) = system::gtx_936p_preset();
+        self.apply_gtx_choices("GTX 16xx (936p Quality)", "reco_gtx_4gb_936p", ours, game_want);
+    }
+
+    /// Applies the GTX 1080p Performance preset (FSR Performance + Adaptive VRS Tier 2 + Async Compute).
     pub(super) fn apply_gtx_1080p_preset(&mut self) {
         let (ours, game_want) = system::gtx_1080p_preset();
         self.apply_gtx_choices("GTX 16xx (1080p Performance)", "reco_gtx_4gb_1080p", ours, game_want);
@@ -2404,12 +2410,13 @@ impl App {
                     "frame_generation" => self.t("framegen"),
                     "sharpening" => self.t("sharp"),
                     "gtx_vrs" => self.t("gtx_vrs"),
+                    "gtx_async_compute" => self.t("gtx_async_compute"),
                     "hdr" => self.t("hdr"),
                     "pipelines_all" => self.t("pipelines_all"),
                     "quality_ultra" => self.t("ultra"),
                     _ => self.t("texture"),
                 };
-                let (from, to) = if matches!(key, "hdr" | "pipelines_all" | "quality_ultra") {
+                let (from, to) = if matches!(key, "hdr" | "pipelines_all" | "quality_ultra" | "gtx_async_compute") {
                     let word = |v: &str| self.t(if v == "on" { "on" } else { "off" }).to_owned();
                     (word(&now), word(&want))
                 } else {

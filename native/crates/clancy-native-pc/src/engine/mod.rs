@@ -8,6 +8,15 @@ use std::sync::atomic::AtomicUsize;
 use clancy_native_game::hooks::{Function, Hooks};
 
 pub(crate) mod bones;
+mod addon_records;
+mod entity_components;
+mod event_pool;
+mod interior_bounds;
+mod kind_lookup;
+mod model_check;
+mod page_transitions;
+mod title_code;
+mod vehicle_lod_distances;
 mod joinwake;
 mod futex;
 mod spins;
@@ -221,6 +230,15 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     // (Mistakes of the game's own in its picture; each has its switch.)
     picture_fixes::install(crate::title::BUILD, base);
     near_detail::install(crate::title::BUILD, base);
+    // (Eight additional crash guards from Tequila PR #339 / Suspect Native / Darner; each byte-checks before patching.)
+    event_pool::install(base);
+    vehicle_lod_distances::install(base);
+    interior_bounds::install(base);
+    entity_components::install(base);
+    page_transitions::install(base);
+    model_check::install(base);
+    kind_lookup::install(base);
+    addon_records::install(base);
     tracing::info!("the engine: every change is in place");
     Ok(())
 }

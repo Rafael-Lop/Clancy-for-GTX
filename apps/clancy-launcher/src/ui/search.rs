@@ -183,6 +183,7 @@ const ROWS: &[Row] = &[
     row(GRAPHICS, "grp_memory", "budget", "budget_note").sets("stream_budget"),
     row(GRAPHICS, "grp_memory", "upgrades", "upgrades_note").sets("texture_upgrades"),
     row(GRAPHICS, "grp_memory", "gtx_vrs", "gtx_vrs_note").sets("gtx_vrs"),
+    row(GRAPHICS, "grp_memory", "gtx_async_compute", "gtx_async_compute_note").sets("gtx_async_compute"),
     row(GRAPHICS, "grp_ultra", "ultra", "ultra_note").sets("quality_ultra"),
     // Controls (the keys of the native controls are added from the key map).
     row(CONTROLS, "grp_input", "input", "input_note").sets("input"),

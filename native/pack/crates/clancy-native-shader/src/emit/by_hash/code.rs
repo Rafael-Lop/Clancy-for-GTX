@@ -2481,5 +2481,57 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     // what its register held already. A range inside the twelve is gone round as before.
     Code { len: 11648, fnv: 0xeb7c_72a6_9ce3_49c3, every_host: true, from: 0x114c, to: 0x1150, words: &[0x263A_3A8B] },
     Code { len: 11648, fnv: 0xeb7c_72a6_9ce3_49c3, every_host: true, from: 0x116c, to: 0x1170, words: &[0x7D88_3B1C] },
+    // Power cables, drawn as a strip of triangles along the wire (Tequila PR #359, after PengVIn c9d6c639, GPL-3.0-or-later).
+    // Keeps each cable's own width and doubles coverage against the frame noise so FSR/XeSS/DLSS do not fray thin wires.
+    // PS_Cable_Deferred (d42a2d8a9d2c954a, and ff25dd14b2e3c94b for the tessellated ones).
+    Code {
+        len: 2240,
+        fnv: 0x9843_5f7c_a605_b139,
+        from: 0x50,
+        to: 0x54,
+        every_host: true,
+        words: &[0x060E_0F07], // v_add_f32 v7, v7, v7: twice the coverage
+    },
+    Code {
+        len: 2240,
+        fnv: 0x3391_05b6_bb65_7ffe,
+        from: 0x50,
+        to: 0x54,
+        every_host: true,
+        words: &[0x060E_0F07], // v_add_f32 v7, v7, v7
+    },
+    // MSNC_VS_Cable (38ad582f523fd7cf) and MSTS_VS_PNTri, the tessellated one (124a1580cd80cde1).
+    Code {
+        len: 2880,
+        fnv: 0x1ad5_558d_f03f_1eee,
+        from: 0x538,
+        to: 0x53c,
+        every_host: true,
+        words: &[0x563E_2C80], // v_fmac_f32 v31, 0, v22 (0.5: this frame's width)
+    },
+    Code {
+        len: 2880,
+        fnv: 0x1ad5_558d_f03f_1eee,
+        from: 0x724,
+        to: 0x728,
+        every_host: true,
+        words: &[0x5624_3E80], // v_fmac_f32 v18, 0, v31 (0.5: the last frame's)
+    },
+    Code {
+        len: 4096,
+        fnv: 0xa3b5_3569_7c89_38e3,
+        from: 0x530,
+        to: 0x534,
+        every_host: true,
+        words: &[0x5640_2680], // v_fmac_f32 v32, 0, v19
+    },
+    Code {
+        len: 4096,
+        fnv: 0xa3b5_3569_7c89_38e3,
+        from: 0x768,
+        to: 0x76c,
+        every_host: true,
+        words: &[0x5668_3480], // v_fmac_f32 v52, 0, v26
+    },
 ]
 }

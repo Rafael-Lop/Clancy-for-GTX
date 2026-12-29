@@ -1016,7 +1016,9 @@ pub fn is_gtx_6gb(hw: &Hardware) -> bool {
     is_nvidia_gtx(&hw.gpu) && hw.vram_gb >= 4.5 && hw.vram_gb < 7.0
 }
 
-/// Recommended launcher & game settings preset for GTX 16xx (`vram_gb < 4.5` = 4 GB, else 6 GB).
+/// Recommended launcher & game settings preset for GTX 16xx (`vram_gb < 4.5` = 4 GB 720p, else 6 GB 1080p).
+/// Enables Turing Hardware Async Compute (5 recording threads + `async_compute_enabled = on`) and lean
+/// RAGE 9 GPU settings that save 3-5 ms/frame without degrading texture or text sharpness.
 pub fn gtx_preset(vram_gb: f32) -> (Choices, Choices) {
     let is_4gb = vram_gb < 4.5;
     let ours = vec![
@@ -1029,6 +1031,7 @@ pub fn gtx_preset(vram_gb: f32) -> (Choices, Choices) {
         ("stream_budget", "default".to_owned()),
         ("sharpening", "0.5".to_owned()),
         ("gtx_vrs", "auto".to_owned()),
+        ("gtx_async_compute", "on".to_owned()),
         ("hdr", "off".to_owned()),
         ("pipelines_all", "off".to_owned()),
         ("quality_ultra", "off".to_owned()),
@@ -1036,18 +1039,53 @@ pub fn gtx_preset(vram_gb: f32) -> (Choices, Choices) {
     let game = vec![
         ("crowd_density", "100%".to_owned()),
         ("traffic_density", "100%".to_owned()),
-        ("volumetrics_raymarch_quality", "default".to_owned()),
-        ("shadow_particle_shadows", "default".to_owned()),
-        ("tree_tessellation_enabled", "default".to_owned()),
-        ("ssro_sample_count", "default".to_owned()),
-        ("map_msaa", "default".to_owned()),
-        ("water_tessellation_quality", "default".to_owned()),
+        ("async_compute_enabled", "on".to_owned()),
+        ("volumetrics_raymarch_quality", "low".to_owned()),
+        ("shadow_particle_shadows", "off".to_owned()),
+        ("tree_tessellation_enabled", "off".to_owned()),
+        ("ssro_sample_count", "1".to_owned()),
+        ("map_msaa", "off".to_owned()),
+        ("water_tessellation_quality", "low".to_owned()),
     ];
     (ours, game)
 }
 
-/// 1080p Performance preset for GTX 16xx 4 GB / 6 GB: 1920x1080 output with FSR Performance (540p internal),
-/// Turing Hardware VRS Performance (2x2 on 3+ MRT G-buffer, 1x1 HUD/UI), and lean RAGE 9 GPU knobs.
+/// 936p Quality preset for GTX 16xx 4 GB: 1664x936 output with FSR Quality (1112x624 internal — sharp phone
+/// & text), Content-Adaptive VRS Tier 2 Balanced (1x1 on text/phone/edges, 2x1/2x2 on smooth areas),
+/// Async Compute enabled, and lean RAGE 9 GPU settings.
+pub fn gtx_936p_preset() -> (Choices, Choices) {
+    let ours = vec![
+        ("resolution", "1664x936".to_owned()),
+        ("upscaler", "fsr quality".to_owned()),
+        ("frame_rate", "30".to_owned()),
+        ("frame_generation", "fsr 2x".to_owned()),
+        ("texture_detail", "2 levels down".to_owned()),
+        ("console", "series-s".to_owned()),
+        ("stream_budget", "default".to_owned()),
+        ("sharpening", "0.5".to_owned()),
+        ("gtx_vrs", "balanced".to_owned()),
+        ("gtx_async_compute", "on".to_owned()),
+        ("hdr", "off".to_owned()),
+        ("pipelines_all", "off".to_owned()),
+        ("quality_ultra", "off".to_owned()),
+    ];
+    let game = vec![
+        ("crowd_density", "75%".to_owned()),
+        ("traffic_density", "75%".to_owned()),
+        ("async_compute_enabled", "on".to_owned()),
+        ("volumetrics_raymarch_quality", "low".to_owned()),
+        ("shadow_particle_shadows", "off".to_owned()),
+        ("tree_tessellation_enabled", "off".to_owned()),
+        ("ssro_sample_count", "1".to_owned()),
+        ("map_msaa", "off".to_owned()),
+        ("water_tessellation_quality", "low".to_owned()),
+    ];
+    (ours, game)
+}
+
+/// 1080p Performance preset for GTX 16xx 4 GB / 6 GB: 1920x1080 output with FSR Performance (960x540 internal),
+/// Content-Adaptive VRS Tier 2 Performance (keeps phone/text/edges 1x1 sharp while shading flat surfaces 2x2),
+/// Async Compute enabled, and lean RAGE 9 GPU knobs.
 pub fn gtx_1080p_preset() -> (Choices, Choices) {
     let ours = vec![
         ("resolution", "1920x1080".to_owned()),
@@ -1059,6 +1097,7 @@ pub fn gtx_1080p_preset() -> (Choices, Choices) {
         ("stream_budget", "default".to_owned()),
         ("sharpening", "0.6".to_owned()),
         ("gtx_vrs", "performance".to_owned()),
+        ("gtx_async_compute", "on".to_owned()),
         ("hdr", "off".to_owned()),
         ("pipelines_all", "off".to_owned()),
         ("quality_ultra", "off".to_owned()),
@@ -1066,6 +1105,7 @@ pub fn gtx_1080p_preset() -> (Choices, Choices) {
     let game = vec![
         ("crowd_density", "50%".to_owned()),
         ("traffic_density", "50%".to_owned()),
+        ("async_compute_enabled", "on".to_owned()),
         ("volumetrics_raymarch_quality", "low".to_owned()),
         ("shadow_particle_shadows", "off".to_owned()),
         ("tree_tessellation_enabled", "off".to_owned()),

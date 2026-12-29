@@ -345,14 +345,15 @@ const EXACT: [u64; 32] = [
 
 /// Whether the converter makes program `hash` otherwise than for the pack of a version before.
 fn anew(hash: u64) -> bool {
-    hash == LIGHTS || emit::host_amd() && (HALVES.contains(&hash) || RADEONS.contains(&hash)) || COUNTS.contains(&hash) || TILES.contains(&hash) || AGREED.contains(&hash) || ROUNDS.contains(&hash) || EXACT.contains(&hash) || hash == GRID || emit::has_thirds(hash) || emit::has_wide_lens(hash) || emit::has_told_strands(hash)
+    hash == LIGHTS || emit::host_amd() && (HALVES.contains(&hash) || RADEONS.contains(&hash) || EXACT.contains(&hash)) || COUNTS.contains(&hash) || TILES.contains(&hash) || AGREED.contains(&hash) || ROUNDS.contains(&hash) || hash == GRID || emit::has_thirds(hash) || emit::has_wide_lens(hash) || emit::has_told_strands(hash)
 }
 
 /// Runs `f` with the rules for program `hash` alone.
+/// Note: `EXACT` works around an AMD-only volumetric horizon glow bug, so NVIDIA GPUs keep fast FP enabled!
 fn by_program<R>(hash: u64, f: impl FnOnce() -> R) -> R {
     emit::with_idle_lds_reads(IDLE_READS.contains(&hash), || {
         emit::with_typed_counts(COUNTS.contains(&hash), || {
-            emit::with_agreed_branches(AGREED.contains(&hash), || emit::with_first_bits_of_nothing(ROUNDS.contains(&hash), || emit::with_exact_floats(EXACT.contains(&hash), f)))
+            emit::with_agreed_branches(AGREED.contains(&hash), || emit::with_first_bits_of_nothing(ROUNDS.contains(&hash), || emit::with_exact_floats(emit::host_amd() && EXACT.contains(&hash), f)))
         })
     })
 }

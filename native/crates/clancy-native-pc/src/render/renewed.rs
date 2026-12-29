@@ -50,14 +50,33 @@ static TILED_SHADOWS: Program = (0x191e_caed_66ee_a3b1, &[include_bytes!("../../
 static SUN_ON_NVIDIA: Program = (0xab54_55fc_6abb_804f, &[include_bytes!("../../shaders/programs/ab5455fc6abb804f.dxil")]);
 
 /// For cards without DXR 1.1 ray tracing (e.g., GTX 16xx) when `estimate_raise` replaces diffuse GI:
-/// skips wasted diffuse-history/nearby/round gathers while preserving exact depth/normal/meta/spec/trans/half outputs.
-static GTX_FAST_GI: Program = (
-    0x34fb_51b8_a031_2e82,
-    &[
-        include_bytes!("../../shaders/programs/34fb51b8a0312e82.nort.tabled.dxil"),
-        include_bytes!("../../shaders/programs/34fb51b8a0312e82.nort.dxil"),
-    ],
-);
+/// - `34fb51b8a0312e82`: temporal GI resolve (skips dead diffuse history/nearby/round gathers)
+/// - `2dc364df5d3278b8`: opaque probe GI sampler (skips dead diffuse L2 SH / heightfield / sky / top-4 reservoir)
+/// - `940c2635dc1312f4`: SSS/translucent probe GI sampler (skips dead diffuse L2 SH / back-lit / heightfield / sky)
+/// All three preserve 100% exact metadata, specular probe, translucent, depth, normal, and half-res outputs.
+static GTX_FAST_GI: [Program; 3] = [
+    (
+        0x34fb_51b8_a031_2e82,
+        &[
+            include_bytes!("../../shaders/programs/34fb51b8a0312e82.nort.tabled.dxil"),
+            include_bytes!("../../shaders/programs/34fb51b8a0312e82.nort.dxil"),
+        ],
+    ),
+    (
+        0x2dc3_64df_5d32_78b8,
+        &[
+            include_bytes!("../../shaders/programs/2dc364df5d3278b8.nort.tabled.dxil"),
+            include_bytes!("../../shaders/programs/2dc364df5d3278b8.nort.dxil"),
+        ],
+    ),
+    (
+        0x940c_2635_dc13_12f4,
+        &[
+            include_bytes!("../../shaders/programs/940c2635dc1312f4.nort.tabled.dxil"),
+            include_bytes!("../../shaders/programs/940c2635dc1312f4.nort.dxil"),
+        ],
+    ),
+];
 
 macro_rules! lamps {
     ($($hash:literal $name:literal: $one:literal, $other:literal);* $(;)?) => {
@@ -132,7 +151,7 @@ pub(super) fn drawn_with(vendor: u32, name: &str, driver: u64, wine: bool, trace
     let fast_gi = !traces && gtx_fast_gi();
     NO_RAYS_GI.store(fast_gi, Relaxed);
     if fast_gi {
-        tracing::info!("PC renderer: no hardware DXR 1.1 rays: using Clancy for GTX fast GI shader 34fb51b8a0312e82 (CLANCY_GTX_FAST_GI=0 disables)");
+        tracing::info!("PC renderer: no hardware DXR 1.1 rays: using Clancy for GTX fast GI shaders (34fb51b8a0312e82, 2dc364df5d3278b8, 940c2635dc1312f4; CLANCY_GTX_FAST_GI=0 disables)");
     }
 }
 
@@ -208,7 +227,7 @@ fn here() -> impl Iterator<Item = &'static Program> {
     all(RADV.load(Relaxed), plain_lamps())
         .chain(SHORT_OF_MEMORY.load(Relaxed).then_some(&TILED_SHADOWS))
         .chain(SUN.load(Relaxed).then_some(&SUN_ON_NVIDIA))
-        .chain(NO_RAYS_GI.load(Relaxed).then_some(&GTX_FAST_GI))
+        .chain(NO_RAYS_GI.load(Relaxed).then_some(GTX_FAST_GI.as_slice()).into_iter().flatten())
 }
 
 /// Those that run in the place of the pack's.
@@ -339,6 +358,63 @@ mod tests {
         assert!(on(all(true, false), hash, Stage::Compute, forms[0]).is_none());
         // Nobody has said which card it is (and none of these tests does): the pack's.
         assert!(super::of(hash, Stage::Compute, forms[0]).is_none());
+    }
+
+    #[test]
+    fn gtx_fast_gi_shaders_are_valid_dxbc_and_declare_bindings() {
+        for &(hash, forms) in &GTX_FAST_GI {
+            assert_eq!(forms.len(), 2, "{hash:016x} must have tabled and untabled forms");
+            for (n, form) in forms.iter().enumerate() {
+                assert!(
+                    form.starts_with(b"DXBC") && u32::from_le_bytes(form[24..28].try_into().unwrap()) as usize == form.len(),
+                    "{hash:016x} form {n}"
+                );
+                assert!(!declared(form).unwrap().is_empty(), "{hash:016x} form {n}");
+                assert_eq!(
+                    on(GTX_FAST_GI.iter(), hash, Stage::Compute, form).unwrap().as_ptr(),
+                    form.as_ptr(),
+                    "{hash:016x} form {n}"
+                );
+            }
+            assert!(on(GTX_FAST_GI.iter(), hash, Stage::Pixel, forms[0]).is_none());
+        }
+    }
+
+    /// When `CLANCY_TEST_PACK` points to a real `render.pack` on a D3D12 GPU, verifies that all 3
+    /// `GTX_FAST_GI` overrides match `declared()` against the pack's real entries and compile cleanly
+    /// into real D3D12 compute PSOs against the pack's exact root signatures with 0 debug complaints.
+    #[test]
+    fn gtx_fast_gi_matches_real_pack_and_compiles_on_gpu() {
+        let Some(path) = std::env::var_os("CLANCY_TEST_PACK") else { return };
+        let Some(gpu) = super::super::testgpu::Gpu::get() else { return };
+        let pack = super::super::pack::Pack::open(std::path::Path::new(&path)).expect("open render.pack");
+        for &(hash, _) in &GTX_FAST_GI {
+            let prog = pack.program(hash, Stage::Compute).expect("program in render.pack");
+            let ours = on(GTX_FAST_GI.iter(), hash, Stage::Compute, &prog.code)
+                .unwrap_or_else(|| panic!("GTX_FAST_GI {hash:016x} did not match render.pack PSV0 bindings"));
+            let sig = super::super::rootsig::build(&[(Stage::Compute, &prog.bindings)], false).expect("rootsig from pack bindings");
+            let rs: windows::Win32::Graphics::Direct3D12::ID3D12RootSignature =
+                unsafe { gpu.device.CreateRootSignature(0, &sig.bytes) }.expect("CreateRootSignature");
+            let mut desc = windows::Win32::Graphics::Direct3D12::D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                pRootSignature: std::mem::ManuallyDrop::new(Some(rs)),
+                CS: windows::Win32::Graphics::Direct3D12::D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: ours.as_ptr().cast(),
+                    BytecodeLength: ours.len(),
+                },
+                ..Default::default()
+            };
+            let pso = unsafe {
+                gpu.device.CreateComputePipelineState::<windows::Win32::Graphics::Direct3D12::ID3D12PipelineState>(&desc)
+            };
+            unsafe { std::mem::ManuallyDrop::drop(&mut desc.pRootSignature) };
+            pso.unwrap_or_else(|e| panic!("CreateComputePipelineState failed for {hash:016x}: {e}"));
+            println!(
+                "Verified live GTX_FAST_GI {hash:016x}: pack={}B -> ours={}B, PSO compiled with 0 errors",
+                prog.code.len(),
+                ours.len()
+            );
+        }
+        assert!(gpu.complaints().is_empty(), "D3D12 debug complaints: {:?}", gpu.complaints());
     }
 
     #[test]

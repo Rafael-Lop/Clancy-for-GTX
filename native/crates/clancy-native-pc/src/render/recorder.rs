@@ -628,7 +628,7 @@ struct Fixed {
     bounds: Option<[u32; 2]>,
     topology: Option<i32>,
     index: Option<(u64, u32, bool)>,
-    shading_rate: Option<i32>,
+    vrs: super::vrs::ListState,
 }
 
 /// See the module.
@@ -1727,11 +1727,7 @@ impl Recorder {
         unsafe {
             let vrs_mode = super::vrs::mode();
             if vrs_mode != super::vrs::VrsMode::Off {
-                let desired = super::vrs::rate_for(vrs_mode, &self.bound, quad);
-                if self.fixed.shading_rate.unwrap_or(D3D12_SHADING_RATE_1X1.0) != desired.0 {
-                    self.fixed.shading_rate = Some(desired.0);
-                    list.RSSetShadingRate(desired, None);
-                }
+                super::vrs::apply(list, vrs_mode, &self.bound, quad, &mut self.fixed.vrs);
             }
             let viewport: [u32; 6] = ctx!(self, at::VIEWPORT);
             if self.fixed.viewport != Some(viewport) {

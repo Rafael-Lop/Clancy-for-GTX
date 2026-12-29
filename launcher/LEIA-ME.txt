@@ -1,9 +1,11 @@
-Clancy for GTX v3.1.5 - como instalar e jogar
+Clancy for GTX v3.1.7 - como instalar e jogar
 =============================================
 
-Fork otimizado do Clancy (ka1qux/clancy-larp, base 3.1.5) com suporte em 1 clique,
-Turing Hardware VRS, compactação ao vivo de VRAM, shader GI rápido sem Ray Tracing,
-presets recomendados no launcher (720p e 1080p) e telemetria [GTX-DIAG] para placas
+Fork otimizado do Clancy (ka1qux/clancy-larp, base 3.1.7) com suporte em 1 clique,
+VRS Tier 2 Adaptativo por Conteúdo (celular e textos em 1x1 nítido), Async Compute
+Turing, promoção de render targets quentes em VRAM, snapshots de 4 MiB, MEM_WRITE_WATCH,
+3 shaders GI rápidos sem Ray Tracing, 8 proteções extras contra crash do motor e
+4 presets recomendados (720p, 936p Qualidade, 1080p e 6 GB 1080p) para placas
 NVIDIA GeForce GTX série 16 (4 GB e 6 GB).
 Usa a SUA cópia do jogo (a pasta com game_scarlett_master.exe). Nenhum
 arquivo do jogo vem incluído.
@@ -20,9 +22,10 @@ arquivo do jogo vem incluído.
 
 3. Na janela do Clancy Launcher, na página "Início", clique em "Procurar..."
    e escolha a pasta da sua cópia do jogo. Em "Gráficos", escolha o preset:
-   - "Aplicar GTX 4 GB": 720p FSR Qualidade + FG 2x + VRS 2x1 (máxima fluidez)
-   - "Aplicar GTX 4 GB (1080p)": 1080p FSR Desempenho + FG 2x + VRS 2x2
-   - "Aplicar GTX 6 GB": 1080p FSR Equilibrado + FG 2x
+   - "Aplicar GTX 4 GB (720p)": 720p FSR Qualidade + FG 2x + VRS Adaptativo (máximo FPS)
+   - "Aplicar GTX 4 GB (936p)": 1664x936 FSR Qualidade + FG 2x + VRS Adaptativo (nítido e equilibrado)
+   - "Aplicar GTX 4 GB (1080p)": 1080p FSR Desempenho + FG 2x + VRS Adaptativo (textos 1x1 nítidos)
+   - "Aplicar GTX 6 GB (1080p)": 1080p FSR Equilibrado + FG 2x + Async Compute ON
    Em "Status", todas as bolinhas devem ficar verdes.
 
 4. Aperte  JOGAR
@@ -33,7 +36,7 @@ arquivo do jogo vem incluído.
 Dica para 4 GB de VRAM: feche navegadores e desative a aceleração por
 hardware do Discord antes de jogar para liberar mais VRAM ao jogo.
 
-No jogo: F10 abre o menu do Clancy, F9 mostra o painel de desempenho.
+No jogo: F10 (remapeável) abre o menu do Clancy, F9 mostra o painel de desempenho.
 Os seus saves ficam na pasta data\ daqui.
 
 Guia completo e atualizações: https://github.com/Rafael-Lop/Clancy-for-GTX

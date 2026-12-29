@@ -2,11 +2,11 @@
 
 **[Português (PT-BR)](#português-pt-br) | [English](#english)**
 
-Fork focado em desempenho do [Clancy (`ka1qux/clancy-larp`)](https://github.com/ka1qux/clancy-larp) (versão **`v3.1.5`**) com suporte em 1 clique, **Turing Hardware VRS Tier 2**, **compactação ao vivo de VRAM**, **shader GI rápido sem Ray Tracing**, telemetria **`[GTX-DIAG]`** e otimizações exclusivas para placas **NVIDIA GeForce GTX série 16 (4 GB e 6 GB)** — mantendo placas de 8 GB+ no comportamento original do projeto.
+Fork focado em desempenho do [Clancy (`ka1qux/clancy-larp`)](https://github.com/ka1qux/clancy-larp) (versão **`v3.1.7`**) com suporte em 1 clique, **VRS Tier 2 Adaptativo por Conteúdo (`RSSetShadingRateImage`)**, **Async Compute Turing**, **3 shaders GI rápidos sem Ray Tracing**, **promoção de render targets quentes em VRAM (`v3.1.6`)**, **`MEM_WRITE_WATCH` (`v3.1.7`)** e **8 proteções extras contra crash do motor** para placas **NVIDIA GeForce GTX série 16 (4 GB e 6 GB)** — mantendo placas de 8 GB+ no comportamento original do projeto.
 
 > **Aviso legal / Disclaimer:** Nenhum arquivo, código ou asset do jogo está incluído neste repositório nem nos releases. Você precisa fornecer a sua própria cópia do jogo de Xbox Series (a pasta que contém `game_scarlett_master.exe`). / *No game files, code, or assets are included in this repository or its releases. You must supply your own copy of the Xbox Series title.*
 
-> **Créditos e Licença (GPL-3.0-or-later):** Baseado em [ka1qux/clancy-larp](https://github.com/ka1qux/clancy-larp), no motor Clancy Native (`Darner` e colaboradores) e em melhorias de VRAM/estabilidade portadas de [RecompDev/Tequila](https://github.com/RecompDev/Tequila) (PRs `#347`, `#352` e `#370`). Todos os avisos e licenças originais estão preservados em [LICENSE](LICENSE), [NOTICE](NOTICE) e [native/NOTICE.md](native/NOTICE.md).
+> **Créditos e Licença (GPL-3.0-or-later):** Baseado em [ka1qux/clancy-larp](https://github.com/ka1qux/clancy-larp) (`v3.1.7`), no motor Clancy Native (`Darner` e colaboradores) e em melhorias de VRAM/estabilidade/qualidade portadas de [RecompDev/Tequila](https://github.com/RecompDev/Tequila) (PRs `#339`, `#347`, `#352`, `#359`, `#370` e `ef01cace`). Todos os avisos e licenças originais estão preservados em [LICENSE](LICENSE), [NOTICE](NOTICE) e [native/NOTICE.md](native/NOTICE.md).
 
 ---
 
@@ -14,56 +14,41 @@ Fork focado em desempenho do [Clancy (`ka1qux/clancy-larp`)](https://github.com/
 
 ### Por que este fork existe
 
-O Clancy original bloqueia artificialmente todas as placas GeForce GTX no launcher e calibra o renderizador D3D12 nativo para placas com 8 GB ou mais de VRAM. Porém, as placas **NVIDIA Turing GTX série 16** (GTX 1650 / 1650 SUPER de 4 GB e GTX 1660 / 1660 SUPER / 1660 Ti de 6 GB) possuem suporte de hardware completo a todos os recursos exigidos pelo DirectX 12 (Shader Model 6.6, Mesh Shaders, Resource Binding Tier 3, Tiled Resources Tier 2, Enhanced Barriers e **Variable Rate Shading Tier 2**) — faltando apenas Ray Tracing em hardware (DXR), que o motor nativo desativa automaticamente.
+O Clancy original bloqueia artificialmente todas as placas GeForce GTX no launcher e calibra o renderizador D3D12 nativo para placas com 8 GB ou mais de VRAM. Porém, as placas **NVIDIA Turing GTX série 16** (GTX 1650 / 1650 SUPER de 4 GB e GTX 1660 / 1660 SUPER / 1660 Ti de 6 GB) possuem suporte de hardware completo a todos os recursos exigidos pelo DirectX 12 (Shader Model 6.6, Mesh Shaders, Resource Binding Tier 3, Tiled Resources Tier 2, Enhanced Barriers, **Variable Rate Shading Tier 2** e **Async Compute**) — faltando apenas Ray Tracing em hardware (DXR), que o motor nativo desativa automaticamente.
 
-O **Clancy for GTX** desbloqueia as GTX Turing direto no launcher, oferece presets de 1 clique (incluindo **GTX 4 GB 720p**, **GTX 4 GB 1080p Desempenho** e **GTX 6 GB 1080p**) e aplica otimizações inéditas de VRAM, CPU e GPU na `clancy_native.dll` sem exigir recompilação do `render.pack`.
+O **Clancy for GTX** desbloqueia as GTX Turing direto no launcher, oferece 4 presets de 1 clique (**GTX 4 GB 720p**, **GTX 4 GB 936p Qualidade**, **GTX 4 GB 1080p** e **GTX 6 GB 1080p**) e aplica otimizações inéditas de VRAM, CPU e GPU na `clancy_native.dll` sem exigir recompilação do `render.pack`.
 
-### Novidades da versão `v3.1.5`
+### Novidades da versão `v3.1.7`
 
-#### Ganhos inéditos de GPU em milissegundos (sem recompilar `render.pack`)
-1. **Turing Hardware VRS Tier 1/2 (`render/vrs.rs` + `recorder.rs`):**
-   - Ativa `RSSetShadingRate` em hardware nas GPUs Turing+ (GTX 16xx/RTX) **exclusivamente** nos passes principais de G-buffer 3D (3 ou mais render targets de cor + profundidade, single-sample, >= 640x360).
-   - **HUD, textos, menus, minimapa, sombras, prepass de profundidade, espelhos e pós-processamento ficam sempre em `1x1` nativo** — zero perda de nitidez na interface!
-   - Configurável diretamente no launcher em **Gráficos > Qualidade > Variable Rate Shading (VRS)** ou via `CLANCY_GTX_VRS=off|balanced|performance` (`balanced` = `2x1` padrão em 4 GB; `performance` = `2x2` no preset 1080p; `off` padrão em 6 GB+).
-2. **Shader GI temporal rápido sem Ray Tracing (`34fb51b8a0312e82.nort` via `render/renewed.rs`):**
-   - Substituição em tempo de execução (zero rebuild de `render.pack`) para placas sem DXR 1.1: elimina buscas de iluminação difusa descartadas logo em seguida pelo `estimate_raise` (incluindo até 25 gathers de `light_nearby`, 24 loads de `light_round` e reprojeção temporal difusa em pixels opacos sem especular), preservando 100% exatos profundidade linear, normais, especular, translucidez e half-res.
-   - **Medido ao vivo na GTX 1650 SUPER (1080p):** **`5,34 ms -> 3,97 ms`** (**-1,37 ms / 25,6% mais rápido** no mesmo passe; desativável com `CLANCY_GTX_FAST_GI=0`).
-3. **Eliminação de 4 passes mortos de sombra RT (`light.rs`):**
-   - Quando não há hardware DXR (`!rays`), desativa também os 4 passes de sombra RT distantes (`DISTANT`) que rodavam desperdiçando tempo de GPU sem TLAS (`CLANCY_GTX_SKIP_DEAD_RT=0` desativa).
-4. **Iluminação indireta `estimate.hlsl` em `groupshared` + SSAO otimizado:**
-   - Reescreve o loop N-body `light_at` (`gather` / `gather_more`) usando memória compartilhada em tiles (`TILE=64`, até 32x menos leituras globais de VRAM) e reduz `raise` SSAO de 12 pares `sin/cos` + 24 `sqrt` para 1 único `sincos` + matriz de rotação dourada + `rsqrt` em 8 amostras.
-
-#### Otimizações de VRAM, CPU e estabilidade
-5. **Direct Tail para non-ReBAR (`space.rs` — portado do Tequila PR `#347`):**
-   - Em placas de 4 GB sem `frames_on_card`, elimina a cópia redundante RAM->RAM de ~100 MiB (economizando **100 MiB de memória**, ~4,4 GB/300 quadros de memcpy e ~1,85 ms/quadro de CPU; `CLANCY_SPACE_DIRECT_TAIL=0` desativa).
-6. **Compactação ao vivo de heaps fragmentados (`space.rs` + `mapper.rs` + `carry.rs`):**
-   - Em placas de 4/6 GB sem Resizable BAR, quando há muitos heaps com menos de 50% de uso (>= 128 MiB livres em 4 GB / >= 256 MiB em 6 GB), move tiles vivos dos heaps mais vazios para buracos já livres de heaps mais cheios via `CopyBufferRegion` durante um instante ocioso no fim do quadro e devolve os heaps vazios imediatamente ao WDDM (preservando todos os aliases de janela, seam, short e `on_twelve`; `CLANCY_SPACE_COMPACT=0` desativa).
-7. **Reclamação física de render targets sobrescritos (`textures.rs` + `views.rs` + `stale.rs`):**
-   - Libera fisicamente da VRAM render targets já comprovadamente sobrescritos pelo motor do console (`stale::overwritten`) e registra novamente os slots persistentes no `views.unborn` para religação automática caso voltem a ser usados (`CLANCY_GTX_RELEASE_STALE_RT=0` desativa).
-8. **Detecção real de evicção de VRAM Dedicated+Shared (`strayed.rs` + `card.rs` — Tequila PR `#352`) e correção de DoF (`effects.rs` — Tequila PR `#370`):**
-   - Detecta vazamento de VRAM mesmo quando o orçamento nunca ficou formalmente curto e evita falsos positivos em APUs com carveout na BIOS; restaura profundidade de campo uma única vez sem sobrescrever todo quadro.
-9. **Launcher atualizado com 3 presets de 1 clique (`Clancy Launcher.exe`):**
-   - **Aplicar GTX 4 GB** (`720p`, FSR Qualidade, FG 2x, VRS Automático 2x1), **Aplicar GTX 4 GB (1080p)** (`1080p`, FSR Desempenho, FG 2x, VRS Desempenho 2x2 + ajustes leves do RAGE 9) e **Aplicar GTX 6 GB** (`1080p`, FSR Equilibrado, FG 2x).
-   - Telemetria `[GTX-DIAG]` expandida com `vrs=...`, `compact=...MiB` e `reclaimed=...MiB`.
-
-### Resultados medidos na prática (GTX 1650 SUPER 4 GB)
-
-Testado em **AMD Ryzen 5 7500F + 16 GB DDR5 + NVIDIA GTX 1650 SUPER 4 GB** (orçamento WDDM ~3.140 MiB, sem Resizable BAR):
-
-| Métrica | Clancy Original `3.1.1` | Clancy for GTX `v3.1.2` | Clancy for GTX `v3.1.4` (88 min) | Destaque `v3.1.5` |
-|---|---|---|---|---|
-| **VRAM na placa (média / p95)** | 4.130 / 4.687 MiB | 3.579 / 4.049 MiB | **3.524 / 3.912 MiB** | **+Compactação ao vivo + RT reclaim** |
-| **VRAM despejada (`MOVED OUT`)** | 850 / 1.333 MiB | 0 med / 57 avg | **0 MiB med / 160 MiB avg** | **PR #352 + Direct Tail (-100 MiB)** |
-| **G-buffer 3D / Shader GI** | 13,6 ms / full GI | 13,6 ms / full GI | **3,8 ms** (proteção GDDR6) | **VRS 2x1/2x2 + GI -25,6% (-1,37 ms)** |
-| **Travamentos (`long frames/min`)** | 36,2 / min | 35,0 / min | **16,1 / min** | **-56% vs original + Direct Tail** |
-| **FPS médio (com FG 2x)** | ~36–40 fps | ~42 fps | **49,7 fps** (720p Qualidade) | **Mais margem para 720p e 1080p** |
+#### Sem perda visual: fim do celular borrado, queda de FPS por VRAM e Async Compute ligado
+1. **Turing VRS Tier 2 Adaptativo por Conteúdo (`render/vrs.rs` + `shaders/vrs_classify.hlsl`):**
+   - Substitui o VRS uniforme `2x2` (que borrou o celular e textos 3D em 1080p na `v3.1.5`) por um **Shading Rate Image (`R8_UINT`, `16x16` px/tile)** computado em ~0,04 ms por quadro a partir de contraste perceptual em espaço `log2` (luminância + croma) e vetores de movimento sanitizados.
+   - **Celular, textos 3D, placas, rostos e bordas de alto contraste ficam sempre em `1x1` nativo cristalino**, enquanto céu, asfalto, paredes lisas e áreas planas recebem `2x1`, `1x2` ou `2x2` direcionais.
+   - Configurável no launcher em **Gráficos > Qualidade > VRS em hardware Adaptativo (Tier 2)** ou via `CLANCY_GTX_VRS=off|adaptive|performance|2x1|2x2`.
+2. **Clancy upstream `v3.1.5` + `v3.1.6` + `v3.1.7` integrado com nossa gestão unificada de VRAM:**
+   - **Recuperação de queda permanente de FPS (`v3.1.6` `a76a27fa`):** separa texturas em quentes (últimos 180 quadros em 4 GB / 300 em 6 GB+) vs frias, rebaixa a prioridade WDDM (`LOW`) de todas as frias, promove os Render Targets quentes de volta à GDDR6 (`HIGH`) mesmo acima do orçamento e marca RTs de UI em 4K (`3840x2160`) como stale — eliminando o despejo do G-buffer ativo para RAM que derrubava o FPS em `1664x936` e `1080p`.
+   - **Snapshots de textura em blocos de 4 MiB (`v3.1.6` `128f7a70`):** reduz em 59%–69% o desperdício de VRAM dos snapshots de streaming.
+   - **`MEM_WRITE_WATCH` (`v3.1.7` `2ab16e27`):** usa `GetWriteWatch` do Windows para copiar apenas páginas de 4 KiB realmente modificadas dos dados persistentes de quadro (alívio forte de CPU/PCIe especialmente na GTX 1660 6 GB sem ReBAR).
+   - **Janela idle unificada + cooldown de 60 s (`hooks.rs` + `space.rs`):** une liberação de RTs sobrescritos, compactação de heaps `space` e promoção de RTs quentes em uma única pausa breve, eliminando engasgos repetidos de 80–120 ms.
+   - **Correções extras do upstream:** fix de tatuagens/decorações de personagens (`45a05dbc`), hotkeys F1/F10/câmera remapeáveis com suporte a TrueKeys (`2c8ac9af` + `ed4944e7`) e fix RX 7000 `by_depth` (`656046a1`).
+3. **Async Compute Turing ativado nos presets GTX (`engine.rs` + `system.rs`):**
+   - Mantém as 5 threads nativas de gravação (`CLANCY_SUBRENDER_WORKERS=5`) junto com `async_compute_enabled = on`, acordando a fila de Computação Assíncrona do RAGE 9 para sobrepor compute shaders puros de buffer em paralelo com o G-buffer e sombras em placas limitadas por GPU.
+4. **3 Shaders GI rápidos sem Ray Tracing (`render/renewed.rs` — zero rebuild de `render.pack`):**
+   - Além do **`34fb51b8a0312e82.nort`** (-25,6% / -1,37 ms @ 1080p), a `v3.1.7` otimiza também os dois samplers de probe GI executados todo quadro (**`2dc364df5d3278b8.nort`**, -58,5% menor, e **`940c2635dc1312f4.nort`**, -62,2% menor), removendo avaliações difusas L2 SH, heightfield tint, sky fallback e reservoir top-4 descartados pelo `estimate_raise`, preservando 100% exatos `outMeta`, `outSpec1/2` e `outHalf` (`CLANCY_GTX_FAST_GI=0` desativa).
+   - Libera fast-FP nos 32 shaders volumétricos (`8bbcbda6008eaa37` etc.) para NVIDIA no compilador de pack (`EXACT` restrito a AMD).
+5. **Melhorias portadas do Tequila (`PR #339`, `PR #359`, `ef01cace`):**
+   - **8 proteções extras contra crash do motor (`PR #339`):** `event_pool`, `vehicle_lod_distances`, `interior_bounds`, `entity_components`, `page_transitions`, `model_check`, `kind_lookup` e `addon_records` (todas com verificação de bytes antes do patch; `CLANCY_NATIVE_GAME_GUARDS=0` desativa).
+   - **Vetores de movimento sanitizados para Frame Generation (`dlss.rs` + `generate.rs`):** FSR FG, XeSS FG e DLSS FG agora recebem vetores sem NaN/Inf, reduzindo artefatos e fantasmas em texto/movimento.
+   - **Cabos e fios limpos sob FSR/XeSS/DLSS (`PR #359`):** regra de shader integrada ao `clancy-native-shader` para futuros packs.
+6. **4 presets de 1 clique no Launcher (`Clancy Launcher.exe`):**
+   - **Aplicar GTX 4 GB (720p)** (máximo FPS), **Aplicar GTX 4 GB (936p)** (`1664x936` FSR Qualidade — equilíbrio de ouro entre nitidez e fluidez), **Aplicar GTX 4 GB (1080p)** (Full HD com VRS Adaptativo nítido em textos) e **Aplicar GTX 6 GB (1080p)** — todos preservando ajustes leves de GPU do RAGE 9 e Async Compute ligado.
 
 ### Compatibilidade e presets recomendados
 
 | Placa de vídeo | Status / Perfil | Preset recomendado |
 |---|---|---|
-| **GTX 1650 / 1650 SUPER (4 GB)** | Suportada (`Small4Gb`) | **720p:** `1280x720`, `FSR 3.1 Qualidade`, `FG 2x`, `VRS Automático (2x1)` · **1080p:** `1920x1080`, `FSR 3.1 Desempenho`, `FG 2x`, `VRS Desempenho (2x2)` |
-| **GTX 1660 / 1660 SUPER / 1660 Ti (6 GB)** | Suportada (`Medium6Gb`) | `1920x1080`, `FSR 3.1 Equilibrado`, `FSR/XeSS FG 2x`, `2 níveis abaixo`, `Series S`, `30 FPS`, `HDR/RT off` (`VRS` opcional) |
+| **GTX 1650 / 1650 SUPER (4 GB)** | Suportada (`Small4Gb`) | **Fluido:** `1280x720` FSR Qualidade · **Nítido:** `1664x936` FSR Qualidade · **Full HD:** `1920x1080` FSR Desempenho — todos com `FG 2x`, `VRS Adaptativo Tier 2`, `Async Compute ON` |
+| **GTX 1660 / 1660 SUPER / 1660 Ti (6 GB)** | Suportada (`Medium6Gb`) | `1920x1080`, `FSR 3.1 Equilibrado`, `FSR/XeSS FG 2x`, `Async Compute ON`, `2 níveis abaixo`, `Series S`, `30 FPS`, `HDR/RT off` (`VRS Adaptativo` opcional) |
 | **RTX 20/30/40/50, RX 6000+, Intel Arc** | Suportada (`Standard`) | Comportamento original preservado |
 | **GTX 10xx (Pascal) e anteriores** | Não suportada | Limite de hardware (sem Mesh Shaders / Enhanced Barriers) |
 
@@ -73,21 +58,24 @@ Testado em **AMD Ryzen 5 7500F + 16 GB DDR5 + NVIDIA GTX 1650 SUPER 4 GB** (orç
 ### Como instalar e jogar
 
 #### Opção A: Instalação limpa do zero (ideal para enviar a amigos)
-1. Baixe **`Clancy-3.1.5.zip`** em [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest) e extraia em uma pasta limpa no SSD (ex.: `C:\Jogos\Clancy-GTX`).
+1. Baixe **`Clancy-3.1.7.zip`** em [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest) e extraia em uma pasta limpa no SSD (ex.: `C:\Jogos\Clancy-GTX`).
 2. **Obrigatório em placas NVIDIA (uma única vez):** clique com o botão direito em **`nvidia-shader-heap.cmd`** > **Executar como administrador**. Isso aumenta o heap de shaders do driver para 2048 MB e evita crashes `Device Lost (0x887A0005)`.
 3. Abra **`Clancy Launcher.exe`**. Na primeira abertura, clique em **Sim** para baixar e verificar o **DirectX 12 Agility SDK** (Microsoft) e o **AMD FSR** (opcional: **Intel XeSS** para XeSS Frame Generation).
-4. Em **Início**, selecione a pasta do seu jogo (`game_scarlett_master.exe`), escolha seu preset em **Gráficos** (**Aplicar GTX 4 GB**, **Aplicar GTX 4 GB (1080p)** ou **Aplicar GTX 6 GB**) e aperte **JOGAR**.
+4. Em **Início**, selecione a pasta do seu jogo (`game_scarlett_master.exe`), escolha seu preset em **Gráficos** (**Aplicar GTX 4 GB (720p)**, **Aplicar GTX 4 GB (936p)**, **Aplicar GTX 4 GB (1080p)** ou **Aplicar GTX 6 GB (1080p)**) e aperte **JOGAR**.
    - A primeira execução prepara o `render.pack` e compila os shaders uma única vez (10 a 30 minutos). Depois disso, o jogo abre em segundos.
 
 #### Opção B: Atualizar quem já tem Clancy `3.1.x` (mantém shaders e saves)
-1. Baixe **`Clancy-for-GTX-3.1.5-Patch.zip`** em [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest).
-2. Extraia por cima da sua pasta atual do Clancy (substitui `Clancy Launcher.exe`, `bin\native\clancy_native.dll` e `VERSION`).
-3. Abra **`Clancy Launcher.exe`** e clique em **JOGAR** — seu `render.pack`, pipelines compilados e saves são preservados sem recompilar tudo!
+1. Baixe **`Clancy-for-GTX-3.1.7-Patch.zip`** em [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest).
+2. Extraia por cima da sua pasta atual do Clancy (substitui `Clancy Launcher.exe`, `bin\native\clancy_native.dll`, `bin\native\clancy-native.exe` e `VERSION`).
+3. Abra **`Clancy Launcher.exe`**, aplique o preset desejado em **Gráficos** e clique em **JOGAR** — seu `render.pack`, pipelines compilados e saves são preservados (apenas os 2 shaders novos compilam em segundos)!
 
-### Variáveis avançadas (Clancy for GTX `v3.1.5`)
-- `CLANCY_GTX_VRS=off|balanced|performance` — controla o Hardware VRS em GPUs Turing+ (também disponível na interface do launcher).
-- `CLANCY_GTX_FAST_GI=0` — restaura o shader `34fb51b8a0312e82` completo do pack em GPUs sem DXR.
+### Variáveis avançadas (Clancy for GTX `v3.1.7`)
+- `CLANCY_GTX_VRS=off|adaptive|performance|2x1|2x2` — controla o Hardware VRS Tier 2/1 (também disponível na interface do launcher).
+- `CLANCY_SUBRENDER_WORKERS=5` — mantém 5 threads de gravação para ativar Async Compute (configurado automaticamente pelo toggle do launcher).
+- `CLANCY_GTX_FAST_GI=0` — restaura os 3 shaders GI completos do pack (`34fb51b8`, `2dc364df`, `940c2635`).
 - `CLANCY_GTX_SKIP_DEAD_RT=0` — mantém os 4 passes de sombra RT distantes mesmo sem DXR.
+- `CLANCY_WRITE_WATCH=0` — desativa `MEM_WRITE_WATCH` nos dados persistentes de quadro.
+- `CLANCY_NATIVE_GAME_GUARDS=0` — desativa as 8 proteções extras contra crash do motor.
 - `CLANCY_SPACE_DIRECT_TAIL=0` — restaura a cópia RAM->RAM da cauda do frame heap sem ReBAR.
 - `CLANCY_SPACE_COMPACT=0` — desativa a compactação ao vivo de heaps fragmentados em 4/6 GB.
 - `CLANCY_GTX_RELEASE_STALE_RT=0` — desativa a liberação física de render targets sobrescritos.
@@ -99,41 +87,41 @@ Testado em **AMD Ryzen 5 7500F + 16 GB DDR5 + NVIDIA GTX 1650 SUPER 4 GB** (orç
 
 ### Why this fork exists
 
-Upstream Clancy blocks all GeForce GTX GPUs in the launcher and tunes its native D3D12 renderer for cards with 8 GB+ of VRAM. However, **NVIDIA Turing GTX 16-series cards** (GTX 1650 / 1650 SUPER 4 GB and GTX 1660 / 1660 SUPER / 1660 Ti 6 GB) support every required hardware DirectX 12 feature (Shader Model 6.6, Mesh Shaders, Resource Binding Tier 3, Tiled Resources Tier 2, Enhanced Barriers, and **Variable Rate Shading Tier 2**) — they only lack hardware ray tracing (DXR), which the native engine disables automatically.
+Upstream Clancy blocks all GeForce GTX GPUs in the launcher and tunes its native D3D12 renderer for cards with 8 GB+ of VRAM. However, **NVIDIA Turing GTX 16-series cards** (GTX 1650 / 1650 SUPER 4 GB and GTX 1660 / 1660 SUPER / 1660 Ti 6 GB) support every required hardware DirectX 12 feature (Shader Model 6.6, Mesh Shaders, Resource Binding Tier 3, Tiled Resources Tier 2, Enhanced Barriers, **Variable Rate Shading Tier 2**, and **Async Compute**) — they only lack hardware ray tracing (DXR), which the native engine disables automatically.
 
-**Clancy for GTX** unlocks Turing GTX GPUs in the launcher, provides 1-click presets (**GTX 4 GB 720p**, **GTX 4 GB 1080p Performance**, and **GTX 6 GB 1080p**), and delivers original GPU, CPU, and VRAM optimizations in `clancy_native.dll` with zero `render.pack` rebuilds — while keeping 8 GB+ cards on untouched upstream behavior.
+**Clancy for GTX** unlocks Turing GTX GPUs in the launcher, provides 4 one-click presets (**GTX 4 GB 720p**, **GTX 4 GB 936p Quality**, **GTX 4 GB 1080p**, and **GTX 6 GB 1080p**), and delivers original GPU, CPU, and VRAM optimizations in `clancy_native.dll` with zero `render.pack` rebuilds — while keeping 8 GB+ cards on untouched upstream behavior.
 
-### What is new in `v3.1.5`
+### What is new in `v3.1.7`
 
-#### Original GPU millisecond savings (zero `render.pack` rebuild)
-1. **Turing Hardware VRS Tier 1/2 (`render/vrs.rs` + `recorder.rs`):**
-   - Applies per-draw `RSSetShadingRate` (`2x1` Balanced or `2x2` Performance) strictly on main 3D deferred G-buffer passes (3+ colour RTs + depth, single-sample, >= 640x360).
-   - **HUD, UI, text, menus, shadows, depth prepass, mirrors, and post-processing always stay at full `1x1` resolution.**
-   - Configurable directly in **Graphics > Quality > Hardware Variable Rate Shading (VRS)** or via `CLANCY_GTX_VRS=off|balanced|performance`.
-2. **Runtime no-RT fast GI shader (`34fb51b8a0312e82.nort` via `render/renewed.rs`):**
-   - Drops into existing `render.pack` installs with identical `PSV0` bindings: eliminates wasted diffuse temporal history / `light_nearby` (25 gathers) / `light_round` (24 loads) work that `estimate_raise` immediately overwrites when hardware rays are off, while keeping 100% exact linear depth, normals, specular, translucency, and half-res outputs.
-   - **Measured on live GTX 1650 SUPER (1080p):** **`5.34 ms -> 3.97 ms`** (**-1.37 ms / 25.6% faster**; disable with `CLANCY_GTX_FAST_GI=0`).
-3. **Skip 4 dead distant RT shadow passes when `!rays` (`light.rs`):**
-   - Skips dead `DISTANT` ray-traced shadow passes on non-DXR cards (`CLANCY_GTX_SKIP_DEAD_RT=0` disables).
-4. **`groupshared` N-body tiling + optimized SSAO in `shaders/estimate.hlsl`:**
-   - Tiles `light_at` (`TILE=64`, up to 32x fewer global VRAM reads) and replaces 12 `sin/cos` + 24 `sqrt` calls in `raise` SSAO with 1 `sincos` + golden-angle rotation matrix + `rsqrt`.
-
-#### VRAM, CPU, and stability upgrades
-5. **Direct Tail for non-ReBAR GPUs (`space.rs` — ported from Tequila PR `#347`):** eliminates redundant ~100 MiB RAM-to-RAM tail copies (~4.4 GB/300f memcpy, ~1.85 ms/frame CPU saved; `CLANCY_SPACE_DIRECT_TAIL=0` disables).
-6. **Live sparse-heap tile compaction (`space.rs` + `mapper.rs` + `carry.rs`):** relocates live tiles out of sparse (<50%) 2 MiB heaps during brief GPU-idle frame-end windows via `CopyBufferRegion`, preserving all window/seam/short/12-byte aliases and returning empty heaps straight to WDDM (`CLANCY_SPACE_COMPACT=0` disables).
-7. **Physical reclamation of console-overwritten stale RTs (`textures.rs` + `views.rs` + `stale.rs`):** physically frees confirmed console-overwritten RTs back to WDDM with automatic `views.unborn` rebinding (`CLANCY_GTX_RELEASE_STALE_RT=0` disables).
-8. **Dedicated+Shared VRAM eviction detection (`strayed.rs` + `card.rs` — Tequila PR `#352`) & DoF restore fix (`effects.rs` — Tequila PR `#370`).**
-9. **Updated Launcher (`Clancy Launcher.exe`):** adds VRS selector, 3rd 1-click **Apply GTX 4 GB (1080p)** preset, and extended `[GTX-DIAG]` telemetry (`vrs`, `compact`, `reclaimed`).
+1. **Content-Adaptive Hardware VRS Tier 2 (`render/vrs.rs` + `shaders/vrs_classify.hlsl`):**
+   - Replaces uniform Tier 1 `2x2` VRS with a per-frame `R8_UINT` Shading Rate Image (`RSSetShadingRateImage`, `16x16` px tiles, ~0.04 ms) using perceptual `log2` luma + chroma gradients and motion vectors.
+   - **Phone screen, 3D text, signs, faces, and sharp edges stay crystal-clear at native `1x1`**, while smooth sky, roads, and walls use directional `2x1` / `1x2` or `2x2`.
+2. **Full upstream Clancy `v3.1.5` + `v3.1.6` + `v3.1.7` merge + unified VRAM maintenance:**
+   - **Hot-RT VRAM residency promotion & cold texture demotion (`a76a27fa`):** fixes permanent FPS collapse when over budget by lowering all cold textures to `LOW` priority, promoting hot render targets back to GDDR6 (`HIGH`), and marking stale 4K UI render targets (`3840x2160`).
+   - **4 MiB texture snapshot blocks (`128f7a70`):** cuts texture snapshot VRAM overhead by 59%–69%.
+   - **`MEM_WRITE_WATCH` (`2ab16e27`):** copies only dirty 4 KiB pages of lasting frame data via Windows `GetWriteWatch`.
+   - **Unified GPU-idle maintenance + 60 s compaction cooldown:** eliminates periodic 80–120 ms compaction pauses while reclaiming RTs and heaps in one pass.
+   - Character decoration/tattoo fix (`45a05dbc`), remappable hotkeys with TrueKeys (`2c8ac9af` + `ed4944e7`), and RX 7000 `by_depth` fix (`656046a1`).
+3. **Turing Hardware Async Compute enabled in GTX presets:**
+   - Keeps the engine's native 5 recording threads (`CLANCY_SUBRENDER_WORKERS=5`) + `async_compute_enabled = on` so RAGE 9's Asynchronous Compute Queue overlaps pure buffer compute with graphics on GPU-bound GTX 16xx cards.
+4. **3 runtime no-RT fast GI shaders (`render/renewed.rs`, zero `render.pack` rebuild):**
+   - Adds **`2dc364df5d3278b8.nort`** (-58.5% DXIL) and **`940c2635dc1312f4.nort`** (-62.2% DXIL) alongside **`34fb51b8a0312e82.nort`** (-25.6% live GPU time), eliminating dead diffuse L2 SH / heightfield / sky / top-4 reservoir work overwritten by `estimate_raise` while keeping 100% exact metadata, specular probe, and half-res outputs.
+   - Restricts the `EXACT` volumetric float workaround in `clancy-native-pack` to AMD GPUs only so NVIDIA packs keep fast-FP enabled.
+5. **Tequila stability & quality ports (`PR #339`, `PR #359`, `ef01cace`):**
+   - 8 additional byte-verified engine crash guards (`event_pool`, `vehicle_lod_distances`, `interior_bounds`, `entity_components`, `page_transitions`, `model_check`, `kind_lookup`, `addon_records`).
+   - NaN/Inf-sanitized motion vectors fed to FSR FG, XeSS FG, and DLSS FG.
+   - Clean power cables under FSR/XeSS/DLSS in `clancy-native-shader`.
+6. **4 one-click Launcher presets (`720p`, `936p Quality`, `1080p`, and `6 GB 1080p`)** + dedicated Async Compute toggle.
 
 ### Install and play
 
 #### Option A: Fresh install
-1. Download **`Clancy-3.1.5.zip`** from [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest) and extract to a clean SSD folder (e.g. `C:\Games\Clancy-GTX`).
+1. Download **`Clancy-3.1.7.zip`** from [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest) and extract to a clean SSD folder (e.g. `C:\Games\Clancy-GTX`).
 2. **NVIDIA required step (once):** Right-click **`nvidia-shader-heap.cmd`** > **Run as administrator** (raises the driver shader heap to 2048 MB and prevents `Device Lost 0x887A0005`).
-3. Open **`Clancy Launcher.exe`**, allow DirectX 12 Agility SDK + AMD FSR (+ optional Intel XeSS) download, select your game folder (`game_scarlett_master.exe`), choose your preset in **Graphics** (**Apply GTX 4 GB**, **Apply GTX 4 GB (1080p)**, or **Apply GTX 6 GB**), and press **PLAY**.
+3. Open **`Clancy Launcher.exe`**, allow DirectX 12 Agility SDK + AMD FSR (+ optional Intel XeSS) download, select your game folder (`game_scarlett_master.exe`), choose your preset in **Graphics**, and press **PLAY**.
 
 #### Option B: Upgrade an existing Clancy `3.1.x` install (keeps shaders and saves)
-1. Download **`Clancy-for-GTX-3.1.5-Patch.zip`** from [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest).
+1. Download **`Clancy-for-GTX-3.1.7-Patch.zip`** from [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest).
 2. Extract directly over your Clancy folder and click **PLAY** — your `render.pack`, compiled pipelines, and saves are preserved.
 
 ### Building from source

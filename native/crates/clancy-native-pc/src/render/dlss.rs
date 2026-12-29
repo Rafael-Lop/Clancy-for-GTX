@@ -729,12 +729,29 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             read.iter().map(|t| &t.resource).chain(clean.iter().flatten()).chain(&denoised).for_each(|t| turn(list, t, Is::Home, Is::Read));
             let [a, b, c, d, e, f] = textures.map(|t| t.map(|t| &t.resource));
             let (a, c) = (denoised.as_ref().or(clean[0].as_ref()).or(a), clean[1].as_ref().or(c));
+            if let Some(color_res) = a {
+                let c_fmt = super::passes::plain(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(color.view_format(0, false, 0).unwrap_or(color.format) as i32));
+                let v_fmt = super::passes::plain(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(vectors.view_format(0, false, 0).unwrap_or(vectors.format) as i32));
+                super::vrs::update(
+                    &renderer.device,
+                    list,
+                    &super::vrs::ClassifyInputs {
+                        color: color_res,
+                        color_fmt: c_fmt,
+                        color_size: [color.title.width as u32, color.title.height],
+                        render,
+                        vectors: c.map(|v| (v, v_fmt, area)),
+                        vectors_scale: said.vectors_scale,
+                        hdr,
+                    },
+                );
+            }
             // SAFETY: the engine's description; an open list of ours, which keeps the textures.
             done = unsafe { context.record(list, desc, [a, b, c, d, e, f, Some(&out.resource)], sharpen::strength(), old) };
             read.iter().map(|t| &t.resource).chain(clean.iter().flatten()).chain(&denoised).for_each(|t| turn(list, t, Is::Read, Is::Home));
             turn(list, &out.resource, Is::Written, Is::Home);
             if done.is_ok() {
-                inputs = super::generate::copied(list, &depth, &vectors, said);
+                inputs = super::generate::copied_with_motion(list, &depth, clean[1].as_ref().unwrap_or(&vectors.resource), said);
             }
             neural = super::neural::copied(list, &depth, &vectors, said, inputs.as_ref().map(|i| &i.copies));
             return;
@@ -751,6 +768,21 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             read.dedup_by_key(|t| t.id);
             let clean = super::clean::clean(&renderer.device, list, [(&color, render), (&vectors, area)]);
             read.iter().map(|t| &t.resource).chain(clean.iter().flatten()).for_each(|t| turn(list, t, Is::Home, Is::Read));
+            let c_fmt = super::passes::plain(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(color.view_format(0, false, 0).unwrap_or(color.format) as i32));
+            let v_fmt = super::passes::plain(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(vectors.view_format(0, false, 0).unwrap_or(vectors.format) as i32));
+            super::vrs::update(
+                &renderer.device,
+                list,
+                &super::vrs::ClassifyInputs {
+                    color: clean[0].as_ref().unwrap_or(&color.resource),
+                    color_fmt: c_fmt,
+                    color_size: [color.title.width as u32, color.title.height],
+                    render,
+                    vectors: Some((clean[1].as_ref().unwrap_or(&vectors.resource), v_fmt, area)),
+                    vectors_scale: said.vectors_scale,
+                    hdr,
+                },
+            );
             let picture = xess::Picture {
                 flags: asked.flags,
                 color: clean[0].as_ref().unwrap_or(&color.resource),
@@ -774,7 +806,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             }
             turn(list, &out.resource, Is::Written, Is::Home);
             if done.is_ok() {
-                inputs = super::generate::copied(list, &depth, &vectors, said);
+                inputs = super::generate::copied_with_motion(list, &depth, clean[1].as_ref().unwrap_or(&vectors.resource), said);
             }
             neural = super::neural::copied(list, &depth, &vectors, said, inputs.as_ref().map(|i| &i.copies));
             return;
@@ -794,6 +826,27 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
         let most = [asked.most[0].max(render[0]), asked.most[1].max(render[1])];
         let clean = super::clean::clean(&renderer.device, list, [(&color, render), (&vectors, area)]);
         let seen = [clean[0].as_ref().unwrap_or(&color.resource), clean[1].as_ref().unwrap_or(&vectors.resource)];
+        if super::vrs::mode().is_adaptive() {
+            let c_fmt = super::passes::plain(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(color.view_format(0, false, 0).unwrap_or(color.format) as i32));
+            let v_fmt = super::passes::plain(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(vectors.view_format(0, false, 0).unwrap_or(vectors.format) as i32));
+            turn(list, seen[0], Is::Home, Is::Read);
+            turn(list, seen[1], Is::Home, Is::Read);
+            super::vrs::update(
+                &renderer.device,
+                list,
+                &super::vrs::ClassifyInputs {
+                    color: seen[0],
+                    color_fmt: c_fmt,
+                    color_size: [color.title.width as u32, color.title.height],
+                    render,
+                    vectors: Some((seen[1], v_fmt, area)),
+                    vectors_scale: said.vectors_scale,
+                    hdr,
+                },
+            );
+            turn(list, seen[0], Is::Read, Is::Home);
+            turn(list, seen[1], Is::Read, Is::Home);
+        }
         // What both of its kinds are told; the answer of the library.
         let make = |f: &Feature, fresh: bool, picture: &ID3D12Resource| {
             let map = Map(f.params as *mut Params);
@@ -929,7 +982,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
         turn(list, &out.resource, Is::Written, Is::Home);
         clock::part("copies for pictures in between");
         if done.is_ok() {
-            inputs = super::generate::copied(list, &depth, &vectors, said);
+            inputs = super::generate::copied_with_motion(list, &depth, seen[1], said);
         }
         neural = super::neural::copied(list, &depth, &vectors, said, inputs.as_ref().map(|i| &i.copies));
     };

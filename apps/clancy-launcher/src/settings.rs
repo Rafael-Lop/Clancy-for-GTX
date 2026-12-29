@@ -74,6 +74,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("stream_budget", "default"),
     ("texture_upgrades", "default"),
     ("gtx_vrs", "auto"),
+    ("gtx_async_compute", "off"),
     ("input", "auto"),
     ("mouse_sens", "1.0"),
     ("invert_y", "off"),
