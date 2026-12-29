@@ -376,7 +376,8 @@ pub fn load(path: PathBuf) {
     let _ = WEATHER_PUT_RIGHT.set(weather_put_right_by(&path, std::env::var("CLANCY_WEATHER_FIX").ok().as_deref()));
     crate::render::crawl::beside(&path);
     // (Under Wine the record has nothing in it, and each draw takes four times as long.)
-    if watched_start(&path) && !crate::panels::on_wine() {
+    let watched = watched_start(&path);
+    if watched && !crate::panels::on_wine() {
         crate::render::watch_the_card();
         tracing::info!("the card was lost lately: this start alone writes down what it is at, and the card needs about a fifth longer for a frame; the next one is as fast as ever (CLANCY_D3D12_DRED=0: not)");
     }

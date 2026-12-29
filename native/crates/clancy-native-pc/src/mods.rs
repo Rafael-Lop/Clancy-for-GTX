@@ -42,12 +42,16 @@ fn load_library(path: &Path) -> Result<(), u32> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn LoadLibraryW(name: *const u16) -> *mut std::ffi::c_void;
+        fn LoadLibraryExW(name: *const u16, file: *mut std::ffi::c_void, flags: u32) -> *mut std::ffi::c_void;
         fn GetLastError() -> u32;
     }
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+    let abs = std::path::absolute(path).ok();
+    let target = abs.as_deref().unwrap_or(path);
+    let flags = if target.is_absolute() { LOAD_WITH_ALTERED_SEARCH_PATH } else { 0 };
+    let wide: Vec<u16> = target.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
     // SAFETY: a NUL-terminated UTF-16 path; the module stays loaded for the process.
-    let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+    let handle = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), flags) };
     if handle.is_null() {
         // SAFETY: plain query of this thread's last error.
         Err(unsafe { GetLastError() })
@@ -251,6 +255,10 @@ pub fn load_mods() {
     let program = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned()));
     let clancys = program.as_deref().and_then(clancys).map(Path::to_owned);
     let _name = host_name::apply(clancys.as_deref());
+    match crate::system::program::can_be_read() {
+        0 => {}
+        pages => tracing::info!("mods: {pages} KiB of the program that nobody may read can be read now: loaders look through all of it"),
+    }
     if let Some(program) = &program {
         load_proxies(program);
         let misplaced = misplaced(program, Path::is_file);

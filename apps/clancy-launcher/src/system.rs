@@ -20,6 +20,8 @@ pub struct Hardware {
     /// (0: unknown).
     pub cpu: String,
     pub threads: u32,
+    /// The processor's microcode, where it is an Intel one that may grow unstable and has not Intel's fix ([`unstable_intel`]).
+    pub cpu_old: Option<u32>,
     pub vram_gb: f64,
     pub screen_w: u32,
     pub screen_h: u32,
@@ -558,9 +560,25 @@ pub fn hardware(layer: Option<&Layer>) -> Hardware {
     let (ram, _) = memory();
     let driver = driver_of(&gpu);
     let cpu = reg_text(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").map(|n| n.trim().to_owned()).unwrap_or_default();
+    let cpu_old = reg_u64(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "Update Revision").and_then(|raw| unstable_intel(&cpu, raw));
     let threads = std::thread::available_parallelism().map_or(0, |n| n.get() as u32);
     let hdr = displays().into_iter().find(|d| d.primary).and_then(|d| windows_hdr(&d.device));
-    Hardware { gpu, cpu, threads, vram_gb, screen_w: w, screen_h: h, hz, ram_gb: ram as f64 / f64::from(1u32 << 30), driver, rebar, bar, bar_none, unsupported, gtx, refusal, omm, spoofed, hdr }
+    Hardware { gpu, cpu, threads, cpu_old, vram_gb, screen_w: w, screen_h: h, hz, ram_gb: ram as f64 / f64::from(1u32 << 30), driver, rebar, bar, bar_none, unsupported, gtx, refusal, omm, spoofed, hdr }
+}
+
+/// The microcode of a 13th or 14th generation Intel processor of those that Intel names as growing unstable (the Vmin shift), where it is older than
+/// the one with the fix (0x12B): compiling shaders on all its threads is what makes such a PC crash or stop with a blue screen. `cpu`: its name as the
+/// registry has it; `raw`: `Update Revision`, whose upper half is the microcode.
+fn unstable_intel(cpu: &str, raw: u64) -> Option<u32> {
+    const FIXED: u32 = 0x12b;
+    const NAMED: [&str; 24] = [
+        "I9-13900", "I9-13900F", "I9-13900K", "I9-13900KF", "I9-13900KS", "I9-14900", "I9-14900F", "I9-14900K", "I9-14900KF", "I9-14900KS",
+        "I7-13700", "I7-13700F", "I7-13700K", "I7-13700KF", "I7-13790F", "I7-14700", "I7-14700F", "I7-14700K", "I7-14700KF", "I7-14790F",
+        "I5-13600K", "I5-13600KF", "I5-14600K", "I5-14600KF",
+    ];
+    let name = cpu.to_ascii_uppercase();
+    let microcode = (raw >> 32) as u32;
+    (name.contains("INTEL") && microcode != 0 && microcode < FIXED && name.split_whitespace().any(|w| NAMED.contains(&w))).then_some(microcode)
 }
 
 /// Whether `gpu` (the card's real name) is an NVIDIA GeForce GTX: no DLSS, and Clancy supports
@@ -977,11 +995,45 @@ pub enum FgWarning {
 /// The warning for frame generation on, with `upscaler` chosen, on `hw`: always on a card under
 /// 10 GB, with a button where the upscaler is above Performance; `None` on a card of 10 GB or more
 /// or not known, or with frame generation off.
+/// On GTX 16xx 4 GB / 6 GB cards, suppress the warning for our validated FSR/XeSS FG presets.
 pub fn fg_warning(hw: &Hardware, frame_generation: &str, upscaler: &str) -> Option<FgWarning> {
     if !under_10_gb(hw) || matches!(frame_generation, "off" | "") {
         return None;
     }
+    if (is_gtx_4gb(hw) || is_gtx_6gb(hw)) && (frame_generation.starts_with("fsr ") || frame_generation.starts_with("xess ")) {
+        return None;
+    }
     Some(spare_upscaler(hw, frame_generation, upscaler).map_or(FgWarning::Plain, FgWarning::Spare))
+}
+
+/// Whether `hw` is a 4 GB NVIDIA GeForce GTX card (e.g. GTX 1650 / 1650 SUPER).
+pub fn is_gtx_4gb(hw: &Hardware) -> bool {
+    is_nvidia_gtx(&hw.gpu) && hw.vram_gb > 0.0 && hw.vram_gb < 4.5
+}
+
+/// Whether `hw` is a 6 GB NVIDIA GeForce GTX card (e.g. GTX 1660 / 1660 SUPER / 1660 Ti).
+pub fn is_gtx_6gb(hw: &Hardware) -> bool {
+    is_nvidia_gtx(&hw.gpu) && hw.vram_gb >= 4.5 && hw.vram_gb < 7.0
+}
+
+/// Recommended launcher & game settings preset for GTX 16xx (`vram_gb < 4.5` = 4 GB, else 6 GB).
+pub fn gtx_preset(vram_gb: f32) -> (Choices, Choices) {
+    let is_4gb = vram_gb < 4.5;
+    let ours = vec![
+        ("resolution", if is_4gb { "1280x720" } else { "1920x1080" }.to_owned()),
+        ("upscaler", if is_4gb { "fsr quality" } else { "fsr balanced" }.to_owned()),
+        ("frame_rate", "30".to_owned()),
+        ("frame_generation", "fsr 2x".to_owned()),
+        ("texture_detail", "2 levels down".to_owned()),
+        ("console", "series-s".to_owned()),
+        ("stream_budget", "default".to_owned()),
+        ("sharpening", "0.5".to_owned()),
+        ("hdr", "off".to_owned()),
+        ("pipelines_all", "off".to_owned()),
+        ("quality_ultra", "off".to_owned()),
+    ];
+    let game = vec![("crowd_density", "100%".to_owned()), ("traffic_density", "100%".to_owned())];
+    (ours, game)
 }
 
 /// The effects of the game's own look, as F10's catalogue names them: no suggestion,
@@ -1194,8 +1246,8 @@ pub fn recommendation(hw: &Hardware) -> Vec<(&'static str, String)> {
             (*s, w.parse().unwrap_or(0), h.parse().unwrap_or(0))
         })
         .collect();
-    let gtx_4gb = is_nvidia_gtx(&hw.gpu) && hw.vram_gb > 0.0 && hw.vram_gb < 4.5;
-    let gtx_6gb = is_nvidia_gtx(&hw.gpu) && hw.vram_gb >= 4.5 && hw.vram_gb < 7.0;
+    let gtx_4gb = is_gtx_4gb(hw);
+    let gtx_6gb = is_gtx_6gb(hw);
     let res = if gtx_4gb && hw.screen_h > 720 {
         // 4 GB GTX cards (e.g. GTX 1650 / 1650 SUPER): 720p output saves ~300 MiB of RTs/swapchain
         // so the game stays inside the ~3.1 GiB WDDM budget without PCIe VRAM thrashing.
@@ -1702,7 +1754,7 @@ mod tests {
     }
 
     fn hw(gpu: &str, vram: f64, w: u32, h: u32, hz: u32) -> Hardware {
-        Hardware { gpu: gpu.into(), cpu: String::new(), threads: 0, vram_gb: vram, screen_w: w, screen_h: h, hz, ram_gb: 32.0, driver: None, rebar: None, bar: None, bar_none: false, unsupported: false, gtx: false, refusal: Refusal::default(), omm: None, spoofed: None, hdr: None }
+        Hardware { gpu: gpu.into(), cpu: String::new(), threads: 0, cpu_old: None, vram_gb: vram, screen_w: w, screen_h: h, hz, ram_gb: 32.0, driver: None, rebar: None, bar: None, bar_none: false, unsupported: false, gtx: false, refusal: Refusal::default(), omm: None, spoofed: None, hdr: None }
     }
 
     #[test]
@@ -2241,6 +2293,18 @@ mod tests {
         assert_eq!(fg_warning(&rtx, "off", "dlss performance"), None);
         assert_eq!(fg_warning(&hw("NVIDIA GeForce RTX 3080", 10.0, 1920, 1080, 60), "dlss 2x", "dlss quality"), None);
         assert_eq!(fg_warning(&hw("?", 0.0, 1920, 1080, 60), "fsr 2x", "fsr quality"), None);
+    }
+
+    #[test]
+    fn an_intel_that_may_grow_unstable_is_told_until_it_has_the_fix() {
+        let of = |cpu: &str, microcode: u64| unstable_intel(cpu, microcode << 32);
+        assert_eq!(of("13th Gen Intel(R) Core(TM) i5-13600K", 0x11d), Some(0x11d));
+        assert_eq!(of("Intel(R) Core(TM) i9-14900KS", 0x129), Some(0x129));
+        assert_eq!(of("Intel(R) Core(TM) i7-14700K", 0x12b), None, "it has the fix");
+        assert_eq!(of("Intel(R) Core(TM) i7-14700K", 0), None, "not said");
+        assert_eq!(of("13th Gen Intel(R) Core(TM) i5-13400F", 0x11d), None);
+        assert_eq!(of("13th Gen Intel(R) Core(TM) i9-13900HX", 0x11d), None);
+        assert_eq!(of("AMD Ryzen 7 7800X3D 8-Core Processor", 0x11d), None);
     }
 
     #[test]

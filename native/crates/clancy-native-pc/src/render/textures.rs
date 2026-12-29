@@ -259,6 +259,8 @@ impl Tex {
                 };
                 match super::card::again(make, super::files_card::empties) {
                     Ok(Some(res)) => {
+                        // Keep materialized UAV depth twins resident ahead of ordinary streamed textures (3.1.2).
+                        stale::count(&[&res], false);
                         // SAFETY: plain query on a live device & description.
                         let sz = unsafe { self.device.GetResourceAllocationInfo2(0, 1, &desc, None) }.SizeInBytes;
                         self.twin_bytes.fetch_add(sz, Relaxed);
@@ -708,6 +710,11 @@ impl Textures {
             }
             LAZY_TWINS_POTENTIAL_BYTES.fetch_add(potential, Relaxed);
             self.counts.twins.fetch_add(1, Relaxed);
+        }
+        // (Windows counts textures that are drawn to above others by itself, but not those only programs write: the fog's and the lights' volumes could
+        // go out of a full card as soon as the textures of the files, and a program that reads and writes them there takes many times as long.)
+        if flags & UNORDERED != 0 && flags & (TARGET | DEPTH) == 0 {
+            stale::count(&[&resource], false);
         }
         // (All levels: the title may leave their number to the API.)
         // SAFETY: as above.

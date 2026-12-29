@@ -7,7 +7,12 @@ impl App {
     /// or the recommendation for this PC; each lists its changes before they are applied.
     pub(super) fn profile_card(&mut self, ui: &mut egui::Ui) {
         let mut picked = None;
-        let names = [self.t("prof_light"), self.t("prof_balanced"), self.t("prof_high"), self.t("prof_ps5pro"), self.t("prof_reco")];
+        let reco_label = match self.hw.as_ref() {
+            Some(hw) if system::is_gtx_4gb(hw) => self.t("prof_gtx4"),
+            Some(hw) if system::is_gtx_6gb(hw) => self.t("prof_gtx6"),
+            _ => self.t("prof_reco"),
+        };
+        let names = [self.t("prof_light"), self.t("prof_balanced"), self.t("prof_high"), self.t("prof_ps5pro"), reco_label];
         let last_id = ui.scope_id().with("profile_last_picked");
         let last = ui.ctx().data(|d| d.get_temp::<usize>(last_id));
         let active = self.active_profile(last);
@@ -28,6 +33,19 @@ impl App {
             Some(3) => self.profile(system::Profile::Ps5Pro),
             Some(_) => self.recommend(false, false),
             None => {}
+        }
+        // Dedicated Clancy for GTX 16xx quick-reference & 1-click preset card (4 GB / 6 GB).
+        let (mut apply4, mut apply6) = (false, false);
+        card_below(ui, self.t("gtx_guide_title"), self.t("gtx_guide_note"), None, |ui| {
+            ui.horizontal(|ui| {
+                apply4 = button(ui, self.t("b_gtx_4gb"), false, 148.0, 30.0).clicked();
+                apply6 = button(ui, self.t("b_gtx_6gb"), false, 148.0, 30.0).clicked();
+            });
+        });
+        if apply4 {
+            self.apply_gtx_preset(4.0);
+        } else if apply6 {
+            self.apply_gtx_preset(6.0);
         }
     }
 

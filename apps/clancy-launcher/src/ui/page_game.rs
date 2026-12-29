@@ -63,25 +63,31 @@ impl App {
         if browse {
             self.browse_game_dir();
         }
-        // The suggestion for this PC.
-        let note = match &self.hw {
+        // The suggestion for this PC (dedicated GTX 16xx 4 GB / 6 GB card when detected).
+        let (reco_title, reco_btn, note) = match &self.hw {
             Some(hw) => {
                 let pc = fmt(
                     self.t("reco_note"),
                     &[&hw.gpu, &format!("{:.0}", hw.vram_gb), &hw.screen_w.to_string(), &hw.screen_h.to_string(), &hw.hz.to_string(), &format!("{:.0}", hw.ram_gb)],
                 );
-                // The processor and the crowd and traffic suggested for it, always in sight.
-                match system::population_for(hw) {
+                let base = match system::population_for(hw) {
                     Some(part) => format!("{pc}\n{}", fmt(self.t("reco_cpu"), &[&system::cpu_short(&hw.cpu), &hw.threads.to_string(), part])),
                     None => pc,
+                };
+                if system::is_gtx_4gb(hw) {
+                    (self.t("gtx_reco_4gb_title"), self.t("b_gtx_4gb"), format!("{base}\n{}", self.t("gtx_reco_4gb_note")))
+                } else if system::is_gtx_6gb(hw) {
+                    (self.t("gtx_reco_6gb_title"), self.t("b_gtx_6gb"), format!("{base}\n{}", self.t("gtx_reco_6gb_note")))
+                } else {
+                    (self.t("reco"), self.t("b_reco"), base)
                 }
             }
-            None => self.t("reco_wait").to_owned(),
+            None => (self.t("reco"), self.t("b_reco"), self.t("reco_wait").to_owned()),
         };
         let mut reco = false;
         let has_hw = self.hw.is_some();
-        card(ui, self.t("reco"), &note, true, |ui| {
-            ui.add_enabled_ui(has_hw, |ui| reco = button(ui, self.t("b_reco"), false, 120.0, 32.0).clicked());
+        card(ui, reco_title, &note, true, |ui| {
+            ui.add_enabled_ui(has_hw, |ui| reco = button(ui, reco_btn, false, 148.0, 32.0).clicked());
         });
         if reco {
             self.recommend(false, false);
@@ -193,6 +199,9 @@ impl App {
             Some((Some(false), Some(false))) => push("st_rebar", Dot::Warn, self.t("rebar_off").to_owned(), self.t("rebar_tip").to_owned(), None),
             Some((Some(false), _)) => push("st_rebar", Dot::Warn, self.t("rebar_unused").to_owned(), self.t("rebar_unused_tip").to_owned(), None),
             _ => {}
+        }
+        if let Some(old) = self.hw.as_ref().and_then(|h| h.cpu_old) {
+            push("st_cpu", Dot::Warn, fmt(self.t("cpu_old"), &[&format!("{old:#x}")]), self.t("cpu_old_tip").to_owned(), None);
         }
         if let Some(d) = self.hw.as_ref().and_then(|h| h.driver.clone()) {
             let old = d.age_days() > system::DRIVER_OLD_DAYS;

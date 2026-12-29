@@ -559,7 +559,7 @@ switches are those of today).
 `pack/shaders/replace/0e64f14fae060d04.compute.hlsl`:
 - From Vodka.
 
-`pack/shaders/replace/191ecaed66eea3b1.compute.hlsl`:
+`pack/shaders/replace/191ecaed66eea3b1.compute.hlsl`, and what `-Od` makes of it (`crates/clancy-native-pc/shaders/programs/191ecaed66eea3b1.plain.dxil`):
 - (larpcity/larp #5603, 9e7b1c3c48)
 - (VODKA #939)
 - - Interface: user data b0 space0 (8 dwords), t252/t253 space1, immediate samplers s0..s4 space0, [numthreads(256, 1, 1)], no [WaveSize]. jstBRA  and ly05010419.
@@ -716,6 +716,9 @@ switches are those of today).
 `rr/energy.rs` and `shaders/rr_energy.hlsl` (samples without end), and the numbers of joined programs in `pack/crates/clancy-native-pack`:
 - From Mandy by OreoFR and others (GPL-3.0-or-later; `23575cb98`, `7398b545b`, `742a4ea76`, `4090bfd21`, `dbd2f9065`, `878361788`, `bcdc0a5af`).
 
+`crates/clancy-native-pc/src/render/rest.rs` and `shaders/rest.hlsl` (a mesh pipeline gives its place to a plain one):
+- From Mandy by OreoFR and others (GPL-3.0-or-later; `b502a50ff`, `f6393d46a`).
+
 `crates/clancy-native-pc/src/render/rays/room.rs`:
 - From recompdev/tequila by Ememas07 (GPL-3.0-or-later; `ff6eb5b0`, `f98d88b1`).
 
@@ -730,3 +733,19 @@ switches are those of today).
 
 `crates/clancy-native-pc/src/render/views.rs` (`nothing`: views of nothing by their kind):
 - From Mandy by OreoFR (GPL-3.0-or-later; `042848940`), after vodka-continued 1.1.3 (`8ff2471`, GPL-3.0-or-later).
+
+`crates/clancy-native-pc/src/engine/job_share.rs`, and in `src/render` `mirror.rs`, `filled.rs` and their parts of `carry.rs`, `cached.rs`, `mapper.rs`, `space.rs`,
+`submit.rs` and `hooks.rs` (the frames' data on a card without Resizable BAR):
+- From Mandy by OreoFR and others (GPL-3.0-or-later; `c7dd21f3c`, `15a5bd8af`, `793839d1a`).
+
+`crates/clancy-native-pc/src/render/itself.rs`:
+- From TrustNo1/Darner v2026.12.27.01 (GPL-3.0-or-later; `b60b90be`, `a1c03f62`, `20999b80`, `a8860e49`, `234959e4`), by way of Mandy by OreoFR (`653f8ef05`).
+
+`crates/clancy-native-pc/src/render/pool.rs` (`take`) and `decode.rs` (`FAMILY`), and the engine's mask for DLSS in `dlss.rs`:
+- From recompdev/tequila (GPL-3.0-or-later; `d2ef39c6`, `b3739cd6`, `d3048c85`).
+
+`crates/clancy-native-pc/src/render/generate.rs` (`held_back`), `card.rs` (`Intel`, `shares_memory`, `NOT_SHORT`), `strayed.rs` and `rays.rs` (`fast_updates`):
+- From Mandy by OreoFR and others (GPL-3.0-or-later; `b4f2cf177`, `0e341c6cc`, `84c3a531c`, `9546fef0c`).
+
+`crates/clancy-native-pc/src/system/shortcuts.rs`:
+- From LNX-xsp by Linox-IDK (GPL-3.0-or-later; `2b421f4`), whose idea is Coroq's.

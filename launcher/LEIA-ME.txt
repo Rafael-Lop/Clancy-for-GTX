@@ -1,35 +1,37 @@
 Clancy for GTX - como instalar e jogar
 ======================================
 
-Fork otimizado do Clancy (ka1qux/clancy-larp v3.1.1) com suporte 1-clique
-e otimizacoes de VRAM para placas NVIDIA GeForce GTX serie 16 (4 GB e 6 GB).
-Usa a SUA copia do jogo (a pasta com game_scarlett_master.exe). O jogo nao
-vem junto.
+Fork otimizado do Clancy (ka1qux/clancy-larp v3.1.2) com suporte em 1 clique,
+presets recomendados no launcher e otimizações de VRAM para placas NVIDIA
+GeForce GTX série 16 (4 GB e 6 GB).
+Usa a SUA cópia do jogo (a pasta com game_scarlett_master.exe). Nenhum
+arquivo do jogo vem incluído.
 
-1. De dois cliques em  Clancy Launcher.exe
-   Na primeira vez ele pergunta se pode baixar o DirectX 12 (da Microsoft) e
-   o FSR (da AMD) / XeSS (da Intel), e confere se os arquivos sao originais.
-   Responda Sim. So precisa fazer isso uma vez.
+1. Dê dois cliques em  Clancy Launcher.exe
+   Na primeira vez ele pergunta se pode baixar o DirectX 12 (da Microsoft),
+   o FSR (da AMD) e o XeSS (da Intel), e confere se os arquivos são originais.
+   Responda Sim. Só precisa fazer isso uma vez.
 
-2. Obrigatorio em placas NVIDIA (GTX / RTX) - NAO PULE:
-   clique com o botao direito em  nvidia-shader-heap.cmd  > Executar como
-   administrador, uma vez. Ele aumenta o espaco de shaders do driver para
+2. Obrigatório em placas NVIDIA (GTX / RTX) - NÃO PULE:
+   clique com o botão direito em  nvidia-shader-heap.cmd  > Executar como
+   administrador, uma vez. Ele aumenta o espaço de shaders do driver para
    2048 MB e evita crashes "Device Lost" (0x887A0005).
 
-3. Na janela do Clancy Launcher, na pagina "Inicio", clique em "Procurar..."
-   e escolha a pasta da sua copia do jogo. Em "Status", todas as bolinhas
-   devem ficar verdes.
+3. Na janela do Clancy Launcher, na página "Início", clique em "Procurar..."
+   e escolha a pasta da sua cópia do jogo. Use o botão "Aplicar GTX 4 GB"
+   ou "Aplicar GTX 6 GB" para aplicar as configurações recomendadas. Em
+   "Status", todas as bolinhas devem ficar verdes.
 
 4. Aperte  JOGAR
 
    A primeira vez demora de 10 a 30 minutos para preparar o motor nativo e
-   compilar os shaders para sua placa. Depois disso o jogo abre em segundos.
+   compilar os shaders para sua placa. Depois disso, o jogo abre em segundos.
 
-Dica para 4 GB VRAM: feche navegador e desative aceleracao de hardware do
-Discord antes de jogar para liberar mais VRAM ao jogo.
+Dica para 4 GB de VRAM: feche navegadores e desative a aceleração por
+hardware do Discord antes de jogar para liberar mais VRAM ao jogo.
 
-No jogo: F10 abre o menu do Clancy, F9 mostra o desempenho.
+No jogo: F10 abre o menu do Clancy, F9 mostra o painel de desempenho.
 Os seus saves ficam na pasta data\ daqui.
 
-Guia completo e atualizacoes: https://github.com/Rafael-Lop/Clancy-for-GTX
+Guia completo e atualizações: https://github.com/Rafael-Lop/Clancy-for-GTX
 Projeto original (GPL-3.0-or-later): https://github.com/ka1qux/clancy-larp

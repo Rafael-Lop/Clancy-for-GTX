@@ -62,16 +62,25 @@ fn stamp(s: &Settings, layer: &Layer, version: &str, card: &str) -> String {
 }
 
 /// Whether `kept` is good for `now`: a card not known now does not count against it.
-/// Clancy for GTX: updating `clancy_native.dll` (token 1) alone does NOT invalidate `render.pack`
-/// or precompiled pipelines as long as version, `clancy-native.exe`, `game.exe` and card/driver match.
+/// Clancy for GTX: updating `clancy_native.dll` (token 1) or patch releases within the same
+/// `major.minor` series (e.g. `3.1.1` -> `3.1.2`) does NOT invalidate `render.pack` or precompiled
+/// pipelines as long as `clancy-native.exe`, `game.exe` and card/driver match.
 fn good(kept: &str, now: &str) -> bool {
+    let same_series = |va: &str, vb: &str| {
+        if va == vb {
+            return true;
+        }
+        let mut a = va.split('.');
+        let mut b = vb.split('.');
+        matches!((a.next(), a.next(), b.next(), b.next()), (Some(a0), Some(a1), Some(b0), Some(b1)) if a0 == b0 && a1 == b1)
+    };
     let same_files = |a: &str, b: &str| {
         if a == b {
             return true;
         }
         let a: Vec<&str> = a.split_whitespace().collect();
         let b: Vec<&str> = b.split_whitespace().collect();
-        a.len() == 4 && b.len() == 4 && a[0] == b[0] && a[2] == b[2] && a[3] == b[3]
+        a.len() == 4 && b.len() == 4 && same_series(a[0], b[0]) && a[2] == b[2] && a[3] == b[3]
     };
     match (kept.trim_end().split_once('\t'), now.split_once('\t')) {
         (Some((kept, _)), Some((now, ""))) => same_files(kept, now),

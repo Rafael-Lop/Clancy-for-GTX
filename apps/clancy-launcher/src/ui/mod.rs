@@ -2322,7 +2322,11 @@ impl App {
         }
         // Notes, not changes: they go above the boxes.
         let mut notes = String::new();
-        if system::under_10_gb(&hw) {
+        if system::is_gtx_4gb(&hw) {
+            notes.push_str(&format!("{}\n\n", self.t("reco_gtx_4gb")));
+        } else if system::is_gtx_6gb(&hw) {
+            notes.push_str(&format!("{}\n\n", self.t("reco_gtx_6gb")));
+        } else if system::under_10_gb(&hw) {
             notes.push_str(&format!("{}\n\n", self.t("reco_small")));
         }
         if hw.ram_gb > 0.0 && hw.ram_gb < 15.5 {
@@ -2369,6 +2373,55 @@ impl App {
             "m_reco"
         };
         self.ask_picks(fmt(self.t(key), &[&pc, &format!("{notes}{PICKS}")]), lines, Then::Reco(changes, game));
+    }
+
+    /// Applies the validated Clancy for GTX 16xx preset (4 GB or 6 GB) with confirmation dialog.
+    pub(super) fn apply_gtx_preset(&mut self, vram_gb: f32) {
+        let (ours, game_want) = system::gtx_preset(vram_gb);
+        let mut lines = Vec::new();
+        let mut changes = Vec::new();
+        for (key, want) in ours {
+            let now = self.s.get(key).to_owned();
+            if !same_choice(key, &now, &want) {
+                let name = match key {
+                    "resolution" => self.t("resolution"),
+                    "upscaler" => self.t("upscaler"),
+                    "frame_rate" => self.t("rate"),
+                    "console" => self.t("console"),
+                    "stream_budget" => self.t("budget"),
+                    "frame_generation" => self.t("framegen"),
+                    "sharpening" => self.t("sharp"),
+                    "hdr" => self.t("hdr"),
+                    "pipelines_all" => self.t("pipelines_all"),
+                    "quality_ultra" => self.t("ultra"),
+                    _ => self.t("texture"),
+                };
+                let (from, to) = if matches!(key, "hdr" | "pipelines_all" | "quality_ultra") {
+                    let word = |v: &str| self.t(if v == "on" { "on" } else { "off" }).to_owned();
+                    (word(&now), word(&want))
+                } else {
+                    (self.label_of(key, &now), self.label_of(key, &want))
+                };
+                lines.push(format!("{name}: {from}  ->  {to}"));
+                changes.push((key, want));
+            }
+        }
+        let mut game = Vec::new();
+        for (key, want) in game_want {
+            let now = self.game_option(key, "100%");
+            if now != want {
+                let name = if key == "crowd_density" { self.t("dens_crowd") } else { self.t("dens_traffic") };
+                lines.push(format!("{name}: {now}  ->  {want}"));
+                game.push((key, want));
+            }
+        }
+        let label = if vram_gb < 4.5 { "GTX 16xx (4 GB VRAM)" } else { "GTX 16xx (6 GB VRAM)" };
+        if changes.is_empty() && game.is_empty() {
+            self.say(fmt(self.t("m_reco_same"), &[label]), Kind::Info);
+            return;
+        }
+        let note = self.t(if vram_gb < 4.5 { "reco_gtx_4gb" } else { "reco_gtx_6gb" });
+        self.ask_picks(fmt(self.t("m_reco"), &[label, &format!("{note}\n\n{PICKS}")]), lines, Then::Reco(changes, game));
     }
 
     /// The game's own options `values` written into its `settings.ini` (live while it runs).
@@ -2872,6 +2925,15 @@ impl App {
                     return;
                 }
             }
+        }
+        // An Intel processor that may grow unstable, without Intel's fix: said once for each microcode (the Status panel keeps it).
+        if from <= 6
+            && let Some(old) = self.hw.as_ref().and_then(|h| h.cpu_old).map(|m| format!("{m:#x}"))
+            && self.s.get("cpu_seen") != old
+        {
+            self.s.set("cpu_seen", &old);
+            self.say_then(fmt(self.t("m_cpu_old"), &[self.t("cpu_old_tip")]), Kind::Warning, Then::Play(6));
+            return;
         }
         // Resizable BAR off: said once (the Status panel keeps it); the game starts all the same.
         // Only when the card's own BAR is off: on with no way to map it is no BIOS matter.
@@ -5956,6 +6018,7 @@ mod tests {
             rebar: None,
             bar: None,
             bar_none: false,
+            cpu_old: None,
             unsupported: false,
             gtx: false,
             refusal: system::Refusal::default(),
