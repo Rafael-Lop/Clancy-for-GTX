@@ -267,6 +267,12 @@ impl Renderer {
                 views.born(object);
             }
         }));
+        let of = Arc::downgrade(&views);
+        textures.on_rest(Box::new(move |object, stand_in| {
+            if let Some(views) = of.upgrade() {
+                views.rests(object, stand_in);
+            }
+        }));
         let of = Arc::downgrade(&space);
         textures.on_leaving(Box::new(move |address, len| {
             if let Some(space) = of.upgrade() {
@@ -658,6 +664,7 @@ pub(crate) struct Recorder {
     tables: [[Table; 4]; 2],
     stamps: u64,
     fixed: Fixed,
+    vrs_cache: super::vrs::VrsCache,
     vertices: Vec<D3D12_VERTEX_BUFFER_VIEW>,
     state: usize,
     rest: Rest,
@@ -746,6 +753,7 @@ impl Recorder {
             tables: Default::default(),
             stamps: 0,
             fixed: Fixed::default(),
+            vrs_cache: super::vrs::VrsCache::default(),
             vertices: Vec::new(),
             state: 0,
             rest: Rest::default(),
@@ -902,6 +910,7 @@ impl Recorder {
         self.calls = 0;
         self.sets = Default::default();
         self.fixed = Fixed::default();
+        self.vrs_cache.target_size = None;
         self.vertices.clear();
         self.state = 0;
         self.rest.has(None);
@@ -1350,8 +1359,15 @@ impl Recorder {
             match indirect {
                 None => list.Dispatch(groups[0], groups[1], groups[2]),
                 Some(address) => {
+                    let alone = self.program.as_ref().is_some_and(|(_, program)| program.alone);
+                    if alone {
+                        super::rays::barrier(&list);
+                    }
                     if !self.indirect(&list, 2, address) {
                         return;
+                    }
+                    if alone {
+                        super::rays::barrier(&list);
                     }
                 }
             }
@@ -1712,6 +1728,7 @@ impl Recorder {
                 list.OMSetRenderTargets(colours, (colours != 0).then_some(handles.as_ptr()), false, depth.as_ref().map(std::ptr::from_ref));
             }
             self.targets_of = Some((views, colours));
+            super::vrs::on_targets_bound(&self.bound, &mut self.vrs_cache);
             if rr::makes() || super::rayregen::tracking() {
                 rr::targets(&formats[..colours as usize], &self.bound, r.space.frames());
             }
@@ -1727,7 +1744,7 @@ impl Recorder {
         unsafe {
             let vrs_mode = super::vrs::mode();
             if vrs_mode != super::vrs::VrsMode::Off {
-                super::vrs::apply(list, vrs_mode, &self.bound, quad, &mut self.fixed.vrs);
+                super::vrs::apply(list, vrs_mode, quad, &mut self.fixed.vrs, &mut self.vrs_cache);
             }
             let viewport: [u32; 6] = ctx!(self, at::VIEWPORT);
             if self.fixed.viewport != Some(viewport) {

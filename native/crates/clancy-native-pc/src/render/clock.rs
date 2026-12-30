@@ -76,8 +76,8 @@ pub(crate) struct Clock {
     marks: usize,
     lists: usize,
     named: [usize; 2],
-    /// Ticks of a millisecond.
-    rate: f64,
+    /// Ticks of a millisecond per queue (`[direct, compute]`).
+    rates: [f64; 2],
     sums: Mutex<Sums>,
     names: Mutex<HashMap<u64, String>>,
 }
@@ -113,7 +113,15 @@ impl Clock {
         // SAFETY: plain creations; the descriptions live for the calls. The buffer stays mapped as long as it lives.
         unsafe {
             let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()).map_err(err("a queue to ask"))?;
-            let rate = queue.GetTimestampFrequency().map_err(err("the card's clock"))? as f64 / 1000.0;
+            let direct_rate = queue.GetTimestampFrequency().map_err(err("the card's clock"))? as f64 / 1000.0;
+            let compute_desc = D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_COMPUTE, ..Default::default() };
+            let compute_rate = device
+                .CreateCommandQueue::<ID3D12CommandQueue>(&compute_desc)
+                .ok()
+                .and_then(|q| q.GetTimestampFrequency().ok())
+                .filter(|&r| r > 0)
+                .map_or(direct_rate, |r| r as f64 / 1000.0);
+            let rates = [direct_rate, compute_rate];
             let mut marks: Option<ID3D12QueryHeap> = None;
             let of = D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: count, NodeMask: 0 };
             device.CreateQueryHeap(&of, &mut marks).map_err(err("timestamps"))?;
@@ -124,7 +132,7 @@ impl Clock {
             let (heap, answers) = (marks.ok_or("no timestamps")?, answers.ok_or("no room for timestamps")?);
             let mut seen = std::ptr::null_mut();
             answers.Map(0, None, Some(&mut seen)).map_err(err("timestamps for the processor"))?;
-            Ok(Clock { heap, answers, seen: seen as usize, marks: marks_of, lists, named, rate, sums: Mutex::default(), names: Mutex::default() })
+            Ok(Clock { heap, answers, seen: seen as usize, marks: marks_of, lists, named, rates, sums: Mutex::default(), names: Mutex::default() })
         }
     }
 
@@ -163,22 +171,33 @@ impl Clock {
         // SAFETY: the answers of this list, which the card has written: its list is through, and is not used again before this call is.
         let at = unsafe { std::slice::from_raw_parts((self.seen as *const u64).add(number * self.marks), marks.len() + 1) };
         for (i, &kind) in marks.iter().enumerate() {
+            if at[i] == 0 || at[i + 1] == 0 || at[i + 1] < at[i] {
+                continue;
+            }
             let k = s.kinds.entry((queue, kind)).or_default();
-            k.0 += at[i + 1].saturating_sub(at[i]);
+            k.0 += at[i + 1] - at[i];
             k.1 += 1;
         }
         let q = &mut s.queues[queue];
         let (from, to) = (at[0], at[marks.len()]);
-        if q.lists == 0 {
-            (q.first, q.last) = (from, from);
+        if from != 0 && to >= from {
+            if q.lists == 0 {
+                (q.first, q.last) = (from, from);
+            }
+            q.lists += 1;
+            q.busy += to.saturating_sub(from.max(q.last));
+            q.last = q.last.max(to);
         }
-        q.lists += 1;
-        q.busy += to.saturating_sub(from.max(q.last));
-        q.last = q.last.max(to);
     }
 
     fn frame(&self) {
         lock(&self.sums).frames += 1;
+    }
+
+    #[cfg(test)]
+    fn answers_ptr_for_test(&self, slot: usize) -> *mut u64 {
+        // SAFETY: test owns slot inside the mapped readback buffer.
+        unsafe { (self.seen as *mut u64).add(slot * self.marks) }
     }
 
     /// What was looked at is over and done with: neither its sums nor its names (textures get other numbers) are for the next time.
@@ -192,7 +211,7 @@ impl Clock {
     /// How many milliseconds of a frame the card worked on the graphics queue, since the last report.
     fn worked(&self) -> f64 {
         let s = lock(&self.sums);
-        s.queues[0].busy as f64 / self.rate / s.frames.max(1) as f64
+        s.queues[0].busy as f64 / self.rates[0] / s.frames.max(1) as f64
     }
 
     /// The time since the last report, per frame.
@@ -200,9 +219,10 @@ impl Clock {
         let s = std::mem::take(&mut *lock(&self.sums));
         let names = lock(&self.names);
         let frames = s.frames.max(1) as f64;
-        let ms = |ticks: u64| ticks as f64 / self.rate / frames;
         let mut text = format!("the card's time per frame over {} frames ({} lists had no clock):", s.frames, s.without);
         for (n, q) in s.queues.iter().enumerate() {
+            let rate = self.rates[n];
+            let ms = |ticks: u64| ticks as f64 / rate / frames;
             let mut kinds: Vec<(u64, u64, u64)> = s.kinds.iter().filter(|((of, _), _)| *of == n).map(|((_, k), (t, c))| (*t, *c, *k)).collect();
             kinds.sort_by_key(|k| std::cmp::Reverse(k.0));
             let shown = kinds.len().min(self.named[n]);
@@ -210,7 +230,7 @@ impl Clock {
                 " the {} queue worked {:.2} ms of {:.2} in {:.0} lists, {:.2} ms of it in {} kinds more than these:",
                 ["graphics", "compute"][n],
                 ms(q.busy),
-                ms(q.last - q.first),
+                ms(q.last.saturating_sub(q.first)),
                 q.lists as f64 / frames,
                 ms(kinds[shown..].iter().map(|k| k.0).sum()),
                 kinds.len() - shown,
@@ -529,7 +549,7 @@ mod tests {
             });
             clock.landed(with, with, &marks);
             let q = std::mem::take(&mut *lock(&clock.sums)).queues[with];
-            took[with].push(q.busy as f64 / clock.rate);
+            took[with].push(q.busy as f64 / clock.rates[with]);
         }
         took.iter_mut().for_each(|t| t.sort_by(f64::total_cmp));
         println!("4000 copies: {:.3} ms, with a timestamp before each {:.3} ms", took[0][10], took[1][10]);
@@ -570,5 +590,24 @@ mod tests {
         assert_eq!(names.len(), 3);
         drop(names);
         assert!(gpu.complaints().is_empty(), "{:?}", gpu.complaints());
+    }
+
+    #[test]
+    fn unwritten_zero_timestamps_are_ignored() {
+        let Some(gpu) = Gpu::get() else { return };
+        let clock = Clock::new(&gpu.device, (MARKS, 8, NAMED)).expect("a clock");
+        // Write a bogus zero-start interval followed by a valid interval directly into the readback buffer.
+        // SAFETY: slot 0 is owned by this test with `MARKS` u64 entries.
+        unsafe {
+            let p = clock.answers_ptr_for_test(0);
+            *p.add(0) = 0;
+            *p.add(1) = 999_999_999_999;
+            *p.add(2) = 1_000_000_000_500;
+        }
+        clock.landed(1, 0, &[42, 43]);
+        let s = lock(&clock.sums);
+        assert!(!s.kinds.contains_key(&(1, 42)), "zero-start timestamp must be ignored");
+        assert_eq!(s.kinds.get(&(1, 43)).copied(), Some((501, 1)));
+        assert_eq!(s.queues[1].lists, 0, "queue span with zero start must be ignored");
     }
 }

@@ -4,7 +4,7 @@ resolver = "3"
 members = ["apps/game", "crates/*", "pack/crates/*"]
 
 [workspace.package]
-version = "3.1.8"
+version = "3.1.9"
 edition = "2024"
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
@@ -79,6 +79,7 @@ opt-level = 2
 debug = "line-tables-only"
 # Whole-program Fat LTO across crates (`clancy-hle` <-> `clancy-gpu` hot path).
 lto = "fat"
+codegen-units = 1
 
 # The development build: release code generation plus the `diagnostics` feature
 # (`cargo build --profile diag -p clancy-native --features diagnostics`), kept

@@ -136,6 +136,7 @@ unsafe impl Send for PublishedSri {}
 unsafe impl Sync for PublishedSri {}
 
 static NEXT_SRI_ID: AtomicU64 = AtomicU64::new(1);
+static SRI_GEN: AtomicU64 = AtomicU64::new(0);
 static CURRENT_SRI: RwLock<Option<Arc<PublishedSri>>> = RwLock::new(None);
 
 struct SriState {
@@ -411,6 +412,7 @@ fn update_with(
 
     if first_publish || CURRENT_SRI.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|c| c.id != published.id || c.render != published.render) {
         *CURRENT_SRI.write().unwrap_or_else(|e| e.into_inner()) = Some(published);
+        SRI_GEN.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
     if logged {
         tracing::info!(
@@ -453,7 +455,22 @@ fn gbuffer_size(bound: &[Bound], quad: u32) -> Option<[u32; 2]> {
     (colours >= 3 && has_depth && min_w >= 640 && min_h >= 360).then_some([min_w as u32, min_h])
 }
 
-/// Cached VRS state per graphics command list (`Fixed::vrs_state`).
+/// Per-recorder cache eliminating global `RwLock` + `Arc::clone` contention on every draw call.
+#[derive(Default)]
+pub(super) struct VrsCache {
+    epoch: u64,
+    sri: Option<Arc<PublishedSri>>,
+    /// Cached G-buffer target dimensions from the last `bind_targets()` call (`None` = non-G-buffer).
+    pub(super) target_size: Option<[u32; 2]>,
+}
+
+/// Refreshes `cache.target_size` when bound render targets change (once per `bind_targets`, not per draw).
+#[inline]
+pub(super) fn on_targets_bound(bound: &[Bound], cache: &mut VrsCache) {
+    cache.target_size = gbuffer_size(bound, 0xf);
+}
+
+/// Cached VRS state per graphics command list (`Fixed::vrs`).
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ListState {
     /// Last `RSSetShadingRate` base rate (`D3D12_SHADING_RATE.0`).
@@ -471,11 +488,12 @@ pub(super) struct ListState {
 pub(super) unsafe fn apply(
     list: &ID3D12GraphicsCommandList7,
     mode: VrsMode,
-    bound: &[Bound],
     quad: u32,
     state: &mut ListState,
+    cache: &mut VrsCache,
 ) {
-    let Some(rt_size) = gbuffer_size(bound, quad) else {
+    let rt_size = if quad == 0xf { cache.target_size } else { None };
+    let Some(rt_size) = rt_size else {
         // Non-G-buffer draw (UI, HUD, menus, shadows, post-process, mirrors): force 1x1 cleanly.
         if state.rate != D3D12_SHADING_RATE_1X1.0 || state.sri_id != 0 {
             // SAFETY: caller's contract.
@@ -494,9 +512,13 @@ pub(super) unsafe fn apply(
     match mode {
         VrsMode::Off => {}
         VrsMode::Adaptive | VrsMode::AdaptivePerf => {
-            let sri = CURRENT_SRI.read().unwrap_or_else(|e| e.into_inner()).clone();
+            let epoch = SRI_GEN.load(std::sync::atomic::Ordering::Acquire);
+            if cache.epoch != epoch {
+                cache.sri = CURRENT_SRI.read().unwrap_or_else(|e| e.into_inner()).clone();
+                cache.epoch = epoch;
+            }
             // Ensure the SRI covers the full G-buffer RT dimensions (zero D3D12 out-of-bounds risk).
-            if let Some(sri) = sri
+            if let Some(sri) = cache.sri.as_ref()
                 && sri.tex_size[0] >= rt_size[0]
                 && sri.tex_size[1] >= rt_size[1]
             {

@@ -2572,6 +2572,31 @@ impl Space {
         (live, heaps, empty, half, self.frames_on_card, compacted_mib)
     }
 
+    /// Active buffer/frame-arena heaps in local VRAM, for residency reclaim when Windows demotes them to RAM.
+    pub(crate) fn pageables(&self) -> Vec<(ID3D12Pageable, u64)> {
+        let b = self.lock();
+        let mut out = Vec::new();
+        for t in &b.heaps {
+            if let Some(h) = &t.heap {
+                // Include whole heaps (frame arena, persistent buffers) and non-empty dealt heaps.
+                if t.shows.is_empty() || t.used > 0 {
+                    // SAFETY: plain query of a live heap's description.
+                    let desc = unsafe { h.heap.GetDesc() };
+                    let is_local = desc.Properties.Type == D3D12_HEAP_TYPE_DEFAULT
+                        || desc.Properties.Type == D3D12_HEAP_TYPE_GPU_UPLOAD
+                        || (desc.Properties.Type == D3D12_HEAP_TYPE_CUSTOM
+                            && desc.Properties.MemoryPoolPreference == D3D12_MEMORY_POOL_L1);
+                    if is_local {
+                        if let Ok(p) = h.heap.cast::<ID3D12Pageable>() {
+                            out.push((p, desc.SizeInBytes));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// The counters in one line.
     pub(crate) fn line(&self) -> String {
         let c = &self.counts;

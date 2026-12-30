@@ -201,6 +201,20 @@ pub(crate) fn kept_with(memory: u64) -> usize {
     }
 }
 
+/// How many states stay on a PC with so many bytes of memory and the given GPU VRAM tier.
+/// On 4 GB / 6 GB GPUs, capping live PSOs prevents the NVIDIA driver's shader heap from eating
+/// 600-800 MiB of scarce local VRAM. `CLANCY_PSO_LIMIT` overrides the cap (512..=32768).
+pub(crate) fn kept_for(memory: u64, tier: super::card::VramTier) -> usize {
+    if let Some(n) = std::env::var("CLANCY_PSO_LIMIT").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+        return n.clamp(512, 32768);
+    }
+    match tier {
+        super::card::VramTier::Small4Gb => kept_with(memory).min(2048),
+        super::card::VramTier::Medium6Gb => kept_with(memory).min(3072),
+        super::card::VramTier::Standard => kept_with(memory),
+    }
+}
+
 /// As many as stay on this one.
 pub(crate) fn kept_here() -> usize {
     // SAFETY: a plain question; the structure says how large it is.
@@ -209,7 +223,7 @@ pub(crate) fn kept_here() -> usize {
         all.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
         if GlobalMemoryStatusEx(&mut all) == 0 { 0 } else { all.ullTotalPhys }
     };
-    kept_with(memory)
+    kept_for(memory, super::card::tier())
 }
 /// So many turns a state stays at least after a draw wanted it.
 pub(crate) const STAYS: u32 = 60;
@@ -2033,7 +2047,10 @@ pub(crate) mod tests {
     fn a_pc_with_more_memory_keeps_more_of_them() {
         // Windows says a little less than there is.
         assert_eq!([8, 16, 32, 64].map(|gb: u64| kept_with((gb << 30) - (900 << 20))), [KEPT, KEPT, 2 * KEPT, 4 * KEPT]);
-        assert!(kept_here() >= KEPT);
+        assert_eq!(kept_for(32u64 << 30, super::super::card::VramTier::Small4Gb), 2048);
+        assert_eq!(kept_for(32u64 << 30, super::super::card::VramTier::Medium6Gb), 3072);
+        assert_eq!(kept_for(32u64 << 30, super::super::card::VramTier::Standard), 2 * KEPT);
+        assert!(kept_here() >= 512);
         // A thread that sleeps is not at work.
         let at_work = AtWork::now();
         std::thread::sleep(Duration::from_millis(30));

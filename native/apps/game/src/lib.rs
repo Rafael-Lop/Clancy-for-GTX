@@ -25,9 +25,20 @@ extern "system" fn begin() -> usize {
     /// After how many milliseconds memory given back goes back to Windows, and that a page of it only counts once it is used.
     const GOES_BACK_AFTER: i32 = 15;
     const ONLY_WHEN_USED: i32 = 40;
+    // SAFETY: plain query into a zeroed MEMORYSTATUSEX with dwLength set.
+    let total_phys = unsafe {
+        let mut status: windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX = std::mem::zeroed();
+        status.dwLength = std::mem::size_of::<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX>() as u32;
+        if windows_sys::Win32::System::SystemInformation::GlobalMemoryStatusEx(&mut status) != 0 {
+            status.ullTotalPhys
+        } else {
+            0
+        }
+    };
+    let purge_delay_ms = if total_phys > 0 && total_phys <= (18u64 << 30) { 10 } else { 200 };
     // SAFETY: two options that this version has, set before anything else is asked of it.
     unsafe {
-        mi_option_set_default(GOES_BACK_AFTER, 200);
+        mi_option_set_default(GOES_BACK_AFTER, purge_delay_ms);
         mi_option_set_default(ONLY_WHEN_USED, 1);
     }
     clancy_native_pc::start::begin()

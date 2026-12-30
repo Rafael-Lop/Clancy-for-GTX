@@ -7,7 +7,9 @@ use std::ffi::c_void;
 use windows_sys::Wdk::System::Threading::{
     NtQueryInformationThread, ThreadBasicInformation, ThreadQuerySetWin32StartAddress,
 };
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HANDLE, INVALID_HANDLE_VALUE, LocalFree, NTSTATUS, STATUS_NO_MORE_ENTRIES, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     CONTEXT, CONTEXT_FULL_AMD64, GetThreadContext, RtlLookupFunctionEntry,
 };
@@ -15,8 +17,9 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, GetCurrentThreadId, GetThreadDescription, OpenThread, ResumeThread,
-    SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetThreadDescription, GetThreadId,
+    OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION,
+    THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME, THREAD_SYNCHRONIZE, WaitForSingleObject,
 };
 
 use crate::crash::{MAX_FRAMES, locate, unwind_into, within_limits};
@@ -158,7 +161,59 @@ impl Drop for Thread {
     }
 }
 
+#[link(name = "ntdll", kind = "raw-dylib")]
+unsafe extern "system" {
+    /// Opens the thread behind `thread` in the list of `process` (null: its first).
+    fn NtGetNextThread(
+        process: HANDLE,
+        thread: HANDLE,
+        access: u32,
+        attributes: u32,
+        flags: u32,
+        next: *mut HANDLE,
+    ) -> NTSTATUS;
+}
+
+/// The numbers of this process's other threads.
+///
+/// The process itself is asked via `NtGetNextThread`, not a system-wide Toolhelp snapshot.
+/// A snapshot enumerates every thread on the PC and maps/unmaps views inside this process,
+/// stalling memory allocators for 140-340 ms every ~5 s when `driver::look` runs.
 fn ids_of_others() -> Vec<u32> {
+    const TRIES: usize = 20;
+    (0..TRIES).find_map(|_| ids_from_process()).unwrap_or_else(ids_from_snapshot)
+}
+
+/// Returns `None` if Windows refuses or the thread list ended early because `last` exited mid-walk.
+fn ids_from_process() -> Option<Vec<u32>> {
+    const ACCESS: u32 = THREAD_QUERY_LIMITED_INFORMATION | THREAD_SYNCHRONIZE;
+    // SAFETY: plain query.
+    let me = unsafe { GetCurrentThreadId() };
+    let (mut ids, mut last) = (Vec::with_capacity(256), std::ptr::null_mut());
+    loop {
+        let mut next = std::ptr::null_mut();
+        // SAFETY: walks open thread handles in this process, closing `last` once on each step.
+        let (status, ended) = unsafe {
+            let status = NtGetNextThread(GetCurrentProcess(), last, ACCESS, 0, 0, &mut next);
+            let ended = status != 0 && !last.is_null() && WaitForSingleObject(last, 0) != WAIT_TIMEOUT;
+            if !last.is_null() {
+                CloseHandle(last);
+            }
+            (status, ended)
+        };
+        if status != 0 {
+            return (status == STATUS_NO_MORE_ENTRIES && !ended).then_some(ids);
+        }
+        // SAFETY: `next` is a valid open thread handle.
+        let id = unsafe { GetThreadId(next) };
+        if id != 0 && id != me {
+            ids.push(id);
+        }
+        last = next;
+    }
+}
+
+fn ids_from_snapshot() -> Vec<u32> {
     // SAFETY: plain queries and a snapshot of this process's threads.
     let (me, process, snapshot) = unsafe {
         (
@@ -332,5 +387,40 @@ mod tests {
         thread.stack(&mut frames);
         assert!(frames.is_empty());
         assert_eq!(Thread::function(0x10), 0x10);
+    }
+
+    #[test]
+    fn the_process_knows_all_of_its_threads() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        const STAY: usize = 32;
+        let here = AtomicUsize::new(0);
+        let over = AtomicBool::new(false);
+        let stop = std::sync::Barrier::new(STAY + 1);
+        let mine = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|s| {
+            for _ in 0..STAY {
+                s.spawn(|| {
+                    // SAFETY: plain query.
+                    mine.lock().unwrap().push(unsafe { GetCurrentThreadId() });
+                    here.fetch_add(1, SeqCst);
+                    stop.wait();
+                });
+            }
+            s.spawn(|| {
+                while !over.load(SeqCst) {
+                    let _ = std::thread::spawn(|| ()).join();
+                }
+            });
+            while here.load(SeqCst) < STAY {
+                std::thread::yield_now();
+            }
+            let mine = mine.lock().unwrap().clone();
+            let got = ids_from_process().expect("NtGetNextThread enumerates current process threads");
+            let snapshot = ids_from_snapshot();
+            over.store(true, SeqCst);
+            stop.wait();
+            assert!(mine.iter().all(|id| got.contains(id)));
+            assert!(mine.iter().all(|id| snapshot.contains(id)));
+        });
     }
 }

@@ -36,6 +36,8 @@ const FRAMES: u64 = 6;
 const MANY: u64 = 64;
 /// When so many bytes wait for their frames to pass, they go before the engine makes others ([`Textures::make_room`]).
 const WAITING: u64 = 256 << 20;
+/// Minimum size of a stale render target to copy to system RAM and evict from VRAM.
+const RESTS: u64 = 1 << 20;
 /// Depth formats and the typeless ones shaders read them through.
 const DEPTH_FORMATS: [(u32, u32); 4] = [(20, 19), (40, 39), (45, 44), (55, 53)];
 /// Formats shaders cannot write, and the ones they write them through.
@@ -528,6 +530,18 @@ struct Gone {
 /// that, and nothing was done; so many lists were not sent, and so many the card had.
 type Room = dyn Fn(&HashSet<u32>) -> Result<(), [usize; 2]> + Send + Sync;
 
+/// A picture whose texels lie in system RAM ([`super::asleep`]).
+struct Asleep {
+    tex: Arc<Tex>,
+    /// When it was written last, and in which frame it was put to sleep.
+    last: u32,
+    since: u64,
+    /// Already evicted from VRAM.
+    out: bool,
+}
+
+type StandsIn = dyn Fn(usize, Arc<Tex>) + Send + Sync;
+
 /// See the module.
 pub(crate) struct Textures {
     cards: Cards,
@@ -545,6 +559,10 @@ pub(crate) struct Textures {
     /// Released or made anew: lists in flight may still use them. The bytes of those that are not held, and with how many they do not wait for the
     /// frames.
     gone: Mutex<VecDeque<Gone>>,
+    /// Stale render targets sleeping in system RAM, by object (always locked before `by_object`).
+    asleep: Mutex<Map<usize, Asleep>>,
+    /// IDs and cumulative byte size of normally retired RTs still held alive by `views.keeps` (zombie VRAM).
+    zombies: Mutex<(HashSet<u32>, u64)>,
     pub(super) waiting: AtomicU64,
     pub(super) enough: AtomicU64,
     room: OnceLock<Box<Room>>,
@@ -555,6 +573,8 @@ pub(crate) struct Textures {
     frame: AtomicU64,
     /// Is told the objects of textures just made.
     born: OnceLock<Box<dyn Fn(usize) + Send + Sync>>,
+    /// Is told when an object's stale texture is replaced by a system-RAM stand-in.
+    resting: OnceLock<Box<StandsIn>>,
     /// Is told the bytes of the title's memory that were shown for a texture ([`InPlace::show`]) when it is given up.
     left: OnceLock<Box<dyn Fn(u64, u64) + Send + Sync>>,
 }
@@ -575,6 +595,10 @@ pub(crate) struct Counts {
     pub(crate) row_bytes: AtomicU64,
     /// Copies put off to the next frame's end, because the card had memory of its own there.
     pub(crate) rows_later: AtomicU64,
+    /// Stale render targets put to sleep in system RAM, their bytes, and how many woke again.
+    pub(crate) sleeps: AtomicU64,
+    pub(crate) sleep_bytes: AtomicU64,
+    pub(crate) awake: AtomicU64,
     /// Bytes given up so far.
     given_up: AtomicU64,
     /// Bytes made and given up until the frame before.
@@ -603,6 +627,8 @@ impl Textures {
             counts: Counts::default(),
             failed: Mutex::new(Vec::new()),
             gone: Mutex::new(VecDeque::new()),
+            asleep: Mutex::default(),
+            zombies: Mutex::default(),
             waiting: AtomicU64::new(0),
             enough: AtomicU64::new(WAITING),
             room: OnceLock::new(),
@@ -610,6 +636,7 @@ impl Textures {
             last_reclaim: Mutex::default(),
             frame: AtomicU64::new(0),
             born: OnceLock::new(),
+            resting: OnceLock::new(),
             left: OnceLock::new(),
         })
     }
@@ -617,6 +644,11 @@ impl Textures {
     /// Who is told the object of each texture that is made, on the thread that needed it. (Once.)
     pub(crate) fn on_birth(&self, tell: Box<dyn Fn(usize) + Send + Sync>) {
         let _ = self.born.set(tell);
+    }
+
+    /// Who is told when a stale render target is replaced by a system-RAM stand-in. (Once.)
+    pub(crate) fn on_rest(&self, tell: Box<StandsIn>) {
+        let _ = self.resting.set(tell);
     }
 
     /// Who is told of memory that was shown for a texture and needs to be no longer. (Once.)
@@ -680,7 +712,7 @@ impl Textures {
 
     /// Finds console-overwritten stale render targets (>= 1 MiB, non-in_place) that can be physically freed
     /// during a brief GPU-idle window on 4/6 GB cards. Returns `(candidates, total_bytes)` when >= 64 MiB
-    /// is available and the 15 s cooldown has elapsed.
+    /// is available and the 30 s cooldown has elapsed.
     pub(crate) fn reclaimable_overwritten(&self) -> (Vec<(usize, u32)>, u64) {
         const MIN_BATCH: u64 = 64 << 20;
         const MIN_TEX: u64 = 1 << 20;
@@ -719,9 +751,13 @@ impl Textures {
         let mut removed = Vec::new();
         let mut ids = HashSet::new();
         {
+            let asleep = self.asleep.lock().unwrap_or_else(|e| e.into_inner());
             let mut map = self.by_object.write().unwrap_or_else(|e| e.into_inner());
             let now = map.values().map(|t| t.used.last()).max().unwrap_or(0);
             for &(object, id) in items {
+                if asleep.contains_key(&object) {
+                    continue;
+                }
                 if map.get(&object).is_some_and(|t| t.id == id && stale::is_old(t.used.last(), now))
                     && let Some(t) = map.remove(&object)
                 {
@@ -729,6 +765,7 @@ impl Textures {
                     removed.push(t);
                 }
             }
+            drop(asleep);
         }
         if removed.is_empty() {
             return (0, 0);
@@ -747,10 +784,18 @@ impl Textures {
         (count, bytes)
     }
 
-    /// Makes a texture for a description.
-    pub(crate) fn make(&self, title: Shape) -> Result<Tex, String> {
-        let (format, mut casts, flags) = self.plan(&title);
-        let desc = |format: u32, flags: u32| D3D12_RESOURCE_DESC1 {
+    /// Bytes of normally retired textures still held alive by persistent shader views (`views.keeps`).
+    pub(crate) fn zombie_bytes(&self) -> u64 {
+        self.zombies.lock().unwrap_or_else(|e| e.into_inner()).1
+    }
+
+    /// Drains retired texture IDs that may still be retained in `views.keeps`.
+    pub(crate) fn take_zombies(&self) -> (HashSet<u32>, u64) {
+        std::mem::take(&mut *self.zombies.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn describe(title: &Shape, format: u32, flags: u32) -> D3D12_RESOURCE_DESC1 {
+        D3D12_RESOURCE_DESC1 {
             Dimension: D3D12_RESOURCE_DIMENSION(title.dimension as i32),
             Width: title.width,
             Height: title.height,
@@ -761,7 +806,155 @@ impl Textures {
             Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
             Flags: D3D12_RESOURCE_FLAGS(flags as i32),
             ..Default::default()
+        }
+    }
+
+    fn stands_for(&self, t: &Tex, resource: ID3D12Resource) -> Tex {
+        Tex {
+            resource,
+            device: self.cards.device.clone(),
+            near: false,
+            id: self.next.fetch_add(1, Relaxed),
+            title: t.title,
+            format: t.format,
+            casts: t.casts.clone(),
+            flags: 0,
+            planes: t.planes,
+            has_twins: false,
+            twins: [OnceLock::new(), OnceLock::new()],
+            bytes: 0,
+            twin_bytes: AtomicU64::new(0),
+            in_place: None,
+            laid: t.laid,
+            used: stale::Used::now(),
+        }
+    }
+
+    /// Largest stale render target eligible to be copied to system RAM and evicted while the world is drawing.
+    pub(super) fn over_with(&self, now: u32) -> Option<(usize, Arc<Tex>, u32)> {
+        let all = self.all();
+        if !stale::drawing(all.iter().map(|(_, t)| ([t.title.width, t.title.height.into()], t.used.last())), now) {
+            return None;
+        }
+        let fits = |t: &Tex| {
+            let flat = t.title.dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D.0 as u32
+                && t.title.samples == 1
+                && !t.has_twins
+                && t.twins[0].get().is_none()
+                && t.twins[1].get().is_none();
+            flat && t.bytes >= RESTS && t.title.drawn() && t.in_place.is_none()
         };
+        let over = stale::over_with(&lies(&all), now);
+        all.into_iter()
+            .zip(over)
+            .filter(|((_, t), over)| *over && fits(t))
+            .map(|((object, t), _)| (object, t))
+            .max_by_key(|(_, t)| t.bytes)
+            .map(|(object, t)| {
+                let last = t.used.last();
+                (object, t, last)
+            })
+    }
+
+    /// Allocates a GPU-visible system-RAM stand-in texture with the same shape and format as `t`.
+    pub(super) fn stand_beside(&self, t: &Tex) -> Result<Tex, String> {
+        if !super::limit::ordinary_has(t.bytes) {
+            return Err("the PC has no memory to spare".into());
+        }
+        let list: Vec<DXGI_FORMAT> = t.casts.iter().map(|&f| DXGI_FORMAT(f as i32)).collect();
+        let mut made: Option<ID3D12Resource> = None;
+        // SAFETY: plain committed resource in L0 (system RAM) with matching shape/format.
+        unsafe {
+            let casts = if list.is_empty() { None } else { Some(list.as_slice()) };
+            let desc = Self::describe(&t.title, t.format, 0);
+            self.cards.device.CreateCommittedResource3(
+                &super::limit::ordinary(),
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                D3D12_BARRIER_LAYOUT_COMMON,
+                None,
+                None,
+                casts,
+                &mut made,
+            )
+        }
+        .map_err(|e| format!("{:?} beside the card: {e}", t.title))?;
+        Ok(self.stands_for(t, made.ok_or("nothing came back")?))
+    }
+
+    /// Swaps `object`'s views to `beside` in system RAM and schedules the original VRAM texture for `Evict`.
+    pub(super) fn sleeps(&self, object: usize, t: &Arc<Tex>, last: u32, beside: Arc<Tex>) {
+        {
+            let mut asleep = self.asleep.lock().unwrap_or_else(|e| e.into_inner());
+            let mut all = self.by_object.write().unwrap_or_else(|e| e.into_inner());
+            if t.used.last() != last || all.get(&object).is_none_or(|its| its.id != t.id) {
+                return;
+            }
+            all.remove(&object);
+            asleep.insert(object, Asleep { tex: t.clone(), last, since: self.frame.load(Relaxed), out: false });
+        }
+        self.counts.sleeps.fetch_add(1, Relaxed);
+        self.counts.sleep_bytes.fetch_add(t.bytes, Relaxed);
+        self.counts.given_up.fetch_add(t.bytes, Relaxed);
+        if let Some(tell) = self.resting.get() {
+            tell(object, beside);
+        }
+    }
+
+    /// Wakes a sleeping texture back onto the card when the game writes to it again.
+    fn awake(&self, object: usize, fits: impl Fn(&Tex) -> bool) -> Option<Arc<Tex>> {
+        let mut asleep = self.asleep.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(its) = asleep.get(&object) else {
+            return self.get(object).filter(|t| fits(t));
+        };
+        let on_card = |t: &Tex| -> windows::core::Result<()> {
+            let these = [Some(t.resource.cast::<ID3D12Pageable>()?)];
+            // SAFETY: live texture; resident when this returns.
+            unsafe { self.cards.device.MakeResident(&these) }
+        };
+        if !fits(&its.tex) || its.out && on_card(&its.tex).is_err() {
+            asleep.remove(&object);
+            return None;
+        }
+        let t = asleep.remove(&object)?.tex;
+        self.by_object.write().unwrap_or_else(|e| e.into_inner()).insert(object, t.clone());
+        self.counts.awake.fetch_add(1, Relaxed);
+        self.counts.bytes.fetch_add(t.bytes, Relaxed);
+        Some(t)
+    }
+
+    /// Evicts sleeping textures once all in-flight command lists have finished reading them.
+    fn off_the_card(&self, now: u64) {
+        let mut written = Vec::new();
+        let mut these: Vec<Option<ID3D12Pageable>> = Vec::new();
+        {
+            let mut asleep = self.asleep.lock().unwrap_or_else(|e| e.into_inner());
+            for (&object, a) in asleep.iter_mut().filter(|(_, a)| !a.out && a.since + FRAMES <= now) {
+                if a.tex.used.last() != a.last {
+                    written.push(object);
+                } else if let Ok(it) = a.tex.resource.cast() {
+                    a.out = true;
+                    these.push(Some(it));
+                }
+            }
+            if !these.is_empty() {
+                // SAFETY: live textures no longer referenced by any view or in-flight list; `awake` calls `MakeResident` under this lock.
+                let _ = unsafe { self.cards.device.Evict(&these) };
+            }
+        }
+        for object in written {
+            if self.awake(object, |_| true).is_some()
+                && let Some(tell) = self.born.get()
+            {
+                tell(object);
+            }
+        }
+    }
+
+    /// Makes a texture for a description.
+    pub(crate) fn make(&self, title: Shape) -> Result<Tex, String> {
+        let (format, mut casts, flags) = self.plan(&title);
+        let desc = |format: u32, flags: u32| Self::describe(&title, format, flags);
         // (Not the twins of depth, which are neither.)
         let near = |flags: u32| self.cards.one_queue && flags & (TARGET | DEPTH) != 0;
         let create = |format: u32, flags: u32, casts: &[u32]| -> windows::core::Result<Option<ID3D12Resource>> {
@@ -898,6 +1091,12 @@ impl Textures {
         if known.is_some() {
             return known;
         }
+        if let Some(t) = self.awake(object, |t| t.fits(&shape)) {
+            if let Some(tell) = self.born.get() {
+                tell(object);
+            }
+            return Some(t);
+        }
         match self.make(shape) {
             Ok(mut t) => {
                 (t.laid, t.in_place) = (words[11], self.in_place(&t, object, words));
@@ -962,6 +1161,11 @@ impl Textures {
         }
         if let Some(id) = self.get(object).map(|t| t.id) {
             self.released(object, id);
+        }
+        let slept = self.asleep.lock().unwrap_or_else(|e| e.into_inner()).remove(&object);
+        if let Some(a) = slept.filter(|a| !a.out) {
+            self.counts.bytes.fetch_add(a.tex.bytes, Relaxed);
+            self.retire(a.tex);
         }
     }
 
@@ -1098,8 +1302,17 @@ impl Textures {
                 done.extend(gone.pop_front());
             }
         }
+        self.off_the_card(now);
         self.waiting.fetch_sub(done.iter().filter(|g| !g.held).map(|g| g.bytes).sum(), Relaxed);
         self.tell_of_many(done.iter().map(|g| g.bytes).sum());
+        {
+            let mut zombies = self.zombies.lock().unwrap_or_else(|e| e.into_inner());
+            for g in &done {
+                if Arc::strong_count(&g.tex) > 1 && zombies.0.insert(g.tex.id) {
+                    zombies.1 = zombies.1.saturating_add(g.bytes);
+                }
+            }
+        }
         // (Freed outside the lock.)
         drop(done);
         if let Some(now) = stale::frame() {
@@ -1220,9 +1433,10 @@ impl Textures {
         let lazy_created = LAZY_TWINS_CREATED.load(Relaxed);
         let lazy_bytes = LAZY_TWINS_BYTES.load(Relaxed);
         let lazy_saved = LAZY_TWINS_POTENTIAL_BYTES.load(Relaxed).saturating_sub(lazy_bytes);
+        let [sleeps, sleep_bytes, awake] = [&c.sleeps, &c.sleep_bytes, &c.awake].map(|n| n.load(Relaxed));
         format!(
             "textures: {there} there with {} MiB; {} made ({} at a used address, {} released, {} failed, {} depth ones with lazy twins [{lazy_created} planes made / {} MiB, {} MiB saved], {} in place of a file's), {} MiB asked for in all; {} the title's processor \
-             reads, for which {} copies carried {} MiB ({} put off by a frame){}",
+             reads, for which {} copies carried {} MiB ({} put off by a frame); {sleeps} old pictures with {} MiB left a full card, {awake} came back{}",
             bytes >> 20,
             c.made.load(Relaxed),
             c.again.load(Relaxed),
@@ -1237,6 +1451,7 @@ impl Textures {
             c.rows.load(Relaxed),
             c.row_bytes.load(Relaxed) >> 20,
             c.rows_later.load(Relaxed),
+            sleep_bytes >> 20,
             self.old_ones()
         )
     }

@@ -796,3 +796,9 @@ switches are those of today).
 
 `pack/crates/clancy-native-shader/src/emit/bitcode/opt/more.rs` (`kills_by_depth`), `pack/crates/clancy-native-pack/src/lib.rs` (`BY_DEPTH`, `is_rdna3`), and `crates/clancy-native-pc/src/render/by_depth.rs` (replacing `discard` with depth-0 rejection for mesh+pixel draws on AMD RX 7000 / RDNA 3 cards, opt-in via `CLANCY_NATIVE_KILL_BY_DEPTH=1`):
 - From VIctory Bogdy V3.4 / V3.4.1 (GPL-3.0-or-later; `545b6df`, `b7ba3a7`), after quiet_orbit and DominickDuh.
+
+`crates/clancy-native-pc/src/render/asleep.rs`, `textures.rs`, `views.rs`, `transfer.rs` (copying stale render targets to system RAM and evicting them from VRAM on small cards under pressure) and Intel Arc Resizable BAR warning in the launcher:
+- From Mandy by OreoFR (GPL-3.0-or-later; `4608200e9`, `d8a2f3bd5`, `1293c667f`, `f5e66c1cd`).
+
+`crates/clancy-native-pc/src/render/{rays_far.rs,rays.rs,field.rs,programs.rs,recorder.rs}` (three Radeon ray-tracing stability guards), `engine/small.rs` (texture detail reaching nearest textures), `system/{tasks.rs,comfort.rs,window.rs}` (shutdown queue drain and Windows power plan respect), and `crates/clancy-native-formats/src/xma.rs` (cap XMA bit count at frame data length):
+- From Mandy by OreoFR and MoonEyes (GPL-3.0-or-later; `75e37e9bd`, `437fc5677`, `26643832b`, `6113ded33`, `2a692a0a9`).

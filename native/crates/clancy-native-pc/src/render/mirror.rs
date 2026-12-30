@@ -32,11 +32,23 @@ impl Marks {
             return;
         }
         let (first, last) = (off / UNIT, (off + bytes - 1) / UNIT);
+        let (mut cur_word, mut word_mask) = (usize::MAX, 0u64);
         for w in first / 64..=last / 64 {
             let (from, to) = (first.max(64 * w) % 64, last.min(64 * w + 63) % 64);
             // (Behind the bytes, and the word's bit behind its own: who takes a mark finds what it stands for.)
             self.units[w].fetch_or(u64::MAX << from & u64::MAX >> (63 - to), SeqCst);
-            self.words[w / 64].fetch_or(1 << (w % 64), SeqCst);
+            let idx = w / 64;
+            if idx != cur_word {
+                if cur_word != usize::MAX {
+                    self.words[cur_word].fetch_or(word_mask, SeqCst);
+                }
+                cur_word = idx;
+                word_mask = 0;
+            }
+            word_mask |= 1u64 << (w % 64);
+        }
+        if cur_word != usize::MAX {
+            self.words[cur_word].fetch_or(word_mask, SeqCst);
         }
     }
 

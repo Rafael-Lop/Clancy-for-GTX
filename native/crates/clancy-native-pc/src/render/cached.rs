@@ -93,6 +93,15 @@ fn sent_shard() -> usize {
     SLOT.with(|&slot| slot)
 }
 
+#[derive(Default)]
+struct WriteWatchState {
+    range: Option<(usize, usize)>,
+    addrs: Vec<*mut std::ffi::c_void>,
+}
+
+// SAFETY: pointers in `addrs` are scratch output slots overwritten by `GetWriteWatch` under the mutex.
+unsafe impl Send for WriteWatchState {}
+
 pub(crate) struct Cached {
     /// Where the processor has it, and where it finds the card's copy.
     own: usize,
@@ -114,8 +123,8 @@ pub(crate) struct Cached {
     lasting_full: AtomicU64,
     /// `self.own` was allocated with `MEM_WRITE_WATCH`: `written_back_lasting` queries dirty 4 KiB pages via `GetWriteWatch`.
     write_watch: bool,
-    /// Lasting `(off, len)` already primed with a full sync + reset of write-watch bits.
-    ww_primed: Mutex<Option<(usize, usize)>>,
+    /// Lasting `(off, len)` already primed with a full sync + reset of write-watch bits, plus reusable scratch buffer.
+    ww_primed: Mutex<WriteWatchState>,
     /// The copy is ordinary memory, and its like on the card gets what is marked here.
     marks: Option<Arc<Marks>>,
     /// With `CLANCY_NATIVE_RENDER_CACHED_CHECK=1`.
@@ -173,7 +182,7 @@ impl Cached {
             lasting_dirty: none(),
             lasting_full: none(),
             write_watch: false,
-            ww_primed: Mutex::new(None),
+            ww_primed: Mutex::new(WriteWatchState::default()),
             marks: None,
             watch: checked().then(|| Watch::new(len)),
         }
@@ -248,7 +257,7 @@ impl Cached {
         const WRITE_WATCH_FLAG_RESET: u32 = 0x01;
         let Some((off, n)) = self.inside(at, bytes) else { return true };
         let mut primed = self.ww_primed.lock().unwrap_or_else(|e| e.into_inner());
-        if *primed != Some((off, n)) {
+        if primed.range != Some((off, n)) {
             // Prime the destination with a full copy and clear all write-watch bits for this range.
             // SAFETY: caller's contract.
             unsafe {
@@ -257,25 +266,27 @@ impl Cached {
                     return false;
                 }
             }
-            *primed = Some((off, n));
+            primed.range = Some((off, n));
             return true;
         }
         let max_pages = (n / PAGE + 2).min(65536);
-        let mut addrs: Vec<*mut std::ffi::c_void> = vec![std::ptr::null_mut(); max_pages];
-        let mut count = addrs.len();
+        if primed.addrs.len() < max_pages {
+            primed.addrs.resize(max_pages, std::ptr::null_mut());
+        }
+        let mut count = max_pages;
         let mut gran: u32 = 0;
-        // SAFETY: valid MEM_WRITE_WATCH region and output buffer.
+        // SAFETY: valid MEM_WRITE_WATCH region and reusable output buffer.
         let rc = unsafe {
             GetWriteWatch(
                 WRITE_WATCH_FLAG_RESET,
                 (self.own + off) as *const std::ffi::c_void,
                 n,
-                addrs.as_mut_ptr(),
+                primed.addrs.as_mut_ptr(),
                 &mut count,
                 &mut gran,
             )
         };
-        if rc != 0 || gran == 0 || count >= addrs.len() {
+        if rc != 0 || gran == 0 || count >= max_pages {
             return false;
         }
         let step = gran as usize;
@@ -283,16 +294,16 @@ impl Cached {
         if count == 0 {
             return true;
         }
-        // Coalesce contiguous dirty pages into runs for efficient write-combining copies.
+        // Coalesce contiguous dirty pages into runs and issue a single `_mm_mfence()` after all copies.
         let mut dirty_bytes = 0usize;
         let range_start = self.own + off;
         let range_end = range_start + n;
         let mut i = 0;
         while i < count {
-            let p0 = (addrs[i] as usize).max(range_start);
+            let p0 = (primed.addrs[i] as usize).max(range_start);
             let mut p1 = (p0 + step).min(range_end);
             while i + 1 < count {
-                let next = addrs[i + 1] as usize;
+                let next = primed.addrs[i + 1] as usize;
                 if next <= p1 {
                     p1 = (next + step).min(range_end);
                     i += 1;
@@ -303,10 +314,14 @@ impl Cached {
             let run_len = p1.saturating_sub(p0);
             if run_len > 0 {
                 // SAFETY: `p0..p1` lies inside `self.own + off..self.own + off + n`.
-                unsafe { self.written_back_whole(p0, run_len) };
+                unsafe { self.written_back_whole_nofence(p0, run_len) };
                 dirty_bytes += run_len;
             }
             i += 1;
+        }
+        if dirty_bytes > 0 {
+            // SAFETY: every x86-64 processor has `_mm_mfence`.
+            unsafe { std::arch::x86_64::_mm_mfence() };
         }
         self.lasting_dirty.fetch_add(dirty_bytes as u64, Relaxed);
         true
@@ -372,6 +387,19 @@ impl Cached {
 
     /// `copy` copies some bytes at a place in here.
     fn whole(&self, at: usize, bytes: usize, copy: impl Fn(usize, usize)) {
+        self.whole_inner(at, bytes, true, copy);
+    }
+
+    /// Like [`Self::written_back_whole`], omitting `_mm_mfence()` so callers can batch multiple runs and fence once.
+    ///
+    /// # Safety
+    /// As [`Self::written_back_whole`].
+    unsafe fn written_back_whole_nofence(&self, at: usize, bytes: usize) {
+        // SAFETY: caller's contract; caller executes `_mm_mfence()` after its batch of runs.
+        self.whole_inner(at, bytes, false, |off, n| unsafe { self.copy_nofence(off, n) });
+    }
+
+    fn whole_inner(&self, at: usize, bytes: usize, fence_each: bool, copy: impl Fn(usize, usize)) {
         let Some((off, n)) = self.inside(at, bytes) else { return };
         let began = Instant::now();
         let mut from = off;
@@ -381,9 +409,11 @@ impl Cached {
             for _ in 0..1000 {
                 let before = block.load(Acquire);
                 copy(from, to - from);
-                // What was copied is there before it is looked: a load does not wait for the stores in front of it.
-                // SAFETY: every x86-64 processor has it.
-                unsafe { std::arch::x86_64::_mm_mfence() };
+                if fence_each {
+                    // What was copied is there before it is looked: a load does not wait for the stores in front of it.
+                    // SAFETY: every x86-64 processor has it.
+                    unsafe { std::arch::x86_64::_mm_mfence() };
+                }
                 if block.load(Acquire) == before {
                     break;
                 }

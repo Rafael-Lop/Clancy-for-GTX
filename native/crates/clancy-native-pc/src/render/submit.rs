@@ -479,7 +479,13 @@ impl Submission {
                     self.signals.wake.0,
                 )
             };
-            let limit = if asked.is_err() || self.signals.any_late() { LOOK } else { INFINITE };
+            let limit = if asked.is_err() || self.signals.any_cpu_late() {
+                LOOK
+            } else if self.signals.any_late() {
+                8
+            } else {
+                INFINITE
+            };
             // SAFETY: as above.
             unsafe { WaitForSingleObject(self.signals.wake.0, limit) };
         }
@@ -703,6 +709,7 @@ struct Signals {
     all: Mutex<HashMap<u64, Signal>>,
     late: Mutex<Vec<Late>>,
     any: AtomicBool,
+    any_cpu: AtomicBool,
     wake: Event,
     waits: AtomicU64,
     writes: AtomicU64,
@@ -722,6 +729,7 @@ impl Signals {
             all: Mutex::default(),
             late: Mutex::default(),
             any: AtomicBool::new(false),
+            any_cpu: AtomicBool::new(false),
             wake,
             waits: AtomicU64::new(0),
             writes: AtomicU64::new(0),
@@ -773,7 +781,10 @@ impl Signals {
         self.writes.fetch_add(1, Relaxed);
         let Some((fence, _)) = self.fence(address, Some(value), None) else { return };
         // SAFETY: a fence that lives as long as `self`.
-        let _ = unsafe { queue.Signal(&fence, value) };
+        unsafe {
+            let _ = queue.Signal(&fence, value);
+            let _ = fence.SetEventOnCompletion(value, self.wake.0);
+        }
         self.is_late(Late { address, value, fence, by_card: true, behind: None });
     }
 
@@ -804,7 +815,11 @@ impl Signals {
     }
 
     fn is_late(&self, l: Late) {
+        let is_cpu = !l.by_card;
         lock(&self.late).push(l);
+        if is_cpu {
+            self.any_cpu.store(true, Release);
+        }
         if !self.any.swap(true, Release) {
             // SAFETY: ours.
             let _ = unsafe { SetEvent(self.wake.0) };
@@ -813,6 +828,10 @@ impl Signals {
 
     fn any_late(&self) -> bool {
         self.any.load(Acquire)
+    }
+
+    fn any_cpu_late(&self) -> bool {
+        self.any_cpu.load(Acquire)
     }
 
     /// Lets memory and fences say the same.
@@ -853,6 +872,8 @@ impl Signals {
             }
             false
         });
+        let still_cpu = late.iter().any(|l| !l.by_card);
+        self.any_cpu.store(still_cpu, Release);
         self.any.store(!late.is_empty(), Release);
     }
 

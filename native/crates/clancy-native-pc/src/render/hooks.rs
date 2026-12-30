@@ -28,6 +28,7 @@ use super::pool::{MORE, Pool};
 use super::present::FrameEnd;
 use super::screen::Screen;
 use super::recorder::{Inbox, Recorder, Renderer, Said, Work, waiting};
+use super::asleep::Beds;
 use super::sheet::Sheets;
 use super::stock::Stock;
 use super::submit::Submission;
@@ -115,6 +116,7 @@ struct State {
     /// What the last turn of the frame heaps found that the engine had not said ([`Stock::unsaid`]).
     unsaid: Mutex<String>,
     sheets: Mutex<Sheets>,
+    beds: Mutex<Beds>,
     panics: AtomicU64,
     report: Report,
     spreads: bool,
@@ -1051,6 +1053,7 @@ extern "system" fn frame_ends() -> u64 {
                 }
             }
             s.sheets.lock().unwrap_or_else(|e| e.into_inner()).frame(r);
+            s.beds.lock().unwrap_or_else(|e| e.into_inner()).frame(r);
         });
         s.r.frame();
         // Track world <-> loading-screen transitions (e.g. loading a save) so we never waste a VRAM
@@ -1080,15 +1083,18 @@ extern "system" fn frame_ends() -> u64 {
                 true
             }
         };
-        // Clancy for GTX + upstream v3.1.6/v3.1.8: unify overwritten RT physical release, sparse space-heap
-        // compaction, and 3-tier hot-RT residency promotion into a SINGLE GPU-idle window at frame end.
+        // Clancy for GTX + upstream v3.1.6/v3.1.8/v3.1.9: unify overwritten RT physical release,
+        // zombie `views.keeps` sweep, sparse space-heap compaction, and 3-tier full VRAM residency
+        // promotion (hot RTs + ray heaps + buffer heaps + streamed-texture heaps) into a SINGLE
+        // GPU-idle window at frame end.
         let (reclaim_rts, _reclaim_rt_bytes) = s.r.textures.reclaimable_overwritten();
         let mem = super::card::memory();
         let outside = super::strayed::bytes();
         let frame_ms = super::frames::usual().as_secs_f32() * 1000.0;
         let do_residency = mem.is_some_and(|[used, room, _]| super::strayed::should_reclaim(outside, used, room, frame_ms, in_world));
         let do_compact = s.r.space.should_compact() || (do_residency && s.r.space.can_piggyback_compact());
-        if !reclaim_rts.is_empty() || do_compact || do_residency {
+        let do_zombies = s.r.textures.zombie_bytes() >= (32 << 20);
+        if !reclaim_rts.is_empty() || do_compact || do_residency || do_zombies {
             let (hot_window, warm_window) = match super::card::tier() {
                 super::card::VramTier::Small4Gb => (30u32, 300u32),
                 super::card::VramTier::Medium6Gb => (60u32, 300u32),
@@ -1097,16 +1103,24 @@ extern "system" fn frame_ends() -> u64 {
             let compact_limit = if s.r.space.heavy_fragmentation() { 48 } else { 16 };
             let began = std::time::Instant::now();
             let mut rt_done = (0usize, 0u64);
+            let mut zombie_done = (0usize, 0u64);
             let mut sp_done = (0usize, 0u64);
             let mut res_done = (0usize, 0u64);
             let mut tex_count = 0usize;
             let mut normal_count = 0usize;
             let mut cold_count = 0usize;
             let mut ray_count = 0usize;
+            let mut space_count = 0usize;
+            let mut file_count = 0usize;
             let timeout = std::time::Duration::from_millis(450);
             let ran = s.lists.with_idle(timeout, || {
                 if !reclaim_rts.is_empty() {
                     rt_done = s.r.textures.release_overwritten(&reclaim_rts, &s.r.views);
+                }
+                let (zombies, zbytes) = s.r.textures.take_zombies();
+                if !zombies.is_empty() {
+                    s.r.views.let_go_of(&zombies);
+                    zombie_done = (zombies.len(), zbytes);
                 }
                 if do_compact {
                     sp_done = s.r.space.compact_idle(compact_limit);
@@ -1121,6 +1135,14 @@ extern "system" fn frame_ends() -> u64 {
                         items.extend(s.r.rays.pageables());
                     }
                     ray_count = items.len() - tex_count;
+                    // Upstream v3.1.9: also reclaim active buffer/frame-arena heaps and (when headroom allows) file heaps.
+                    items.extend(s.r.space.pageables());
+                    space_count = items.len() - tex_count - ray_count;
+                    if mem.is_some_and(|[used, room, _]| used + super::strayed::RECLAIM_ROOM <= room) {
+                        let before = items.len();
+                        items.extend(s.r.views.files.pageables());
+                        file_count = items.len() - before;
+                    }
                     res_done = super::strayed::reclaim_pageables(&s.r.device, &items, &normal, &cold);
                 }
             });
@@ -1129,11 +1151,13 @@ extern "system" fn frame_ends() -> u64 {
                 if do_residency {
                     super::strayed::note_reclaim_done(outside);
                 }
-                if rt_done.0 > 0 || sp_done.0 > 0 {
+                if rt_done.0 > 0 || zombie_done.0 > 0 || sp_done.0 > 0 {
                     tracing::info!(
-                        "PC renderer: [GTX-VRAM] reclaimed {} overwritten RTs ({} MiB) + compacted {} space heaps ({} MiB) in {:.1} ms",
+                        "PC renderer: [GTX-VRAM] reclaimed {} overwritten RTs ({} MiB) + swept {} zombie views ({} MiB) + compacted {} space heaps ({} MiB) in {:.1} ms",
                         rt_done.0,
                         rt_done.1 >> 20,
+                        zombie_done.0,
+                        zombie_done.1 >> 20,
                         sp_done.0,
                         sp_done.1 >> 20,
                         elapsed_ms
@@ -1143,13 +1167,15 @@ extern "system" fn frame_ends() -> u64 {
                     && let Some([used, room, _]) = mem
                 {
                     tracing::info!(
-                        "PC renderer: {} MiB outside the card ({} of {} MiB used): reclaimed residency for {} of {} hot textures and {} ray heaps ({} MiB; {} normal, {} cold lowered) in {:.1} ms",
+                        "PC renderer: {} MiB outside the card ({} of {} MiB used): reclaimed residency for {} of {} hot textures, {} ray heaps, {} buffer heaps and {} file heaps ({} MiB; {} normal, {} cold lowered) in {:.1} ms",
                         outside >> 20,
                         used >> 20,
                         room >> 20,
                         res_done.0,
                         tex_count,
                         ray_count,
+                        space_count,
+                        file_count,
                         res_done.1 >> 20,
                         normal_count,
                         cold_count,
@@ -1482,7 +1508,7 @@ pub(super) unsafe fn install(base: usize, r: Arc<Renderer>, lists: Arc<Submissio
     }
     let moved = |address, len| listening("a buffer's views", |s| s.r.views.moved(address, len));
     let buffers = Buffers::new(r.space.clone(), Box::new(|record| listening("constants' record", |s| s.view(record, 0))), Box::new(moved));
-    let state = State { base, r, lists, screen, device, buffers, pool: Pool::default(), left: Left::new(base), given_back: GivenBack::new(base + rva::VIEW_POOL), stock: Stock::new(base), turns: Turns::new(base), contexts: RwLock::default(), frame_end: FrameEnd::new(), unsaid: Mutex::default(), sheets: Mutex::default(), panics: AtomicU64::new(0), report: Report::default(), spreads: super::stays_on("CLANCY_NATIVE_REPORT_SPREAD") };
+    let state = State { base, r, lists, screen, device, buffers, pool: Pool::default(), left: Left::new(base), given_back: GivenBack::new(base + rva::VIEW_POOL), stock: Stock::new(base), turns: Turns::new(base), contexts: RwLock::default(), frame_end: FrameEnd::new(), unsaid: Mutex::default(), sheets: Mutex::default(), beds: Mutex::default(), panics: AtomicU64::new(0), report: Report::default(), spreads: super::stays_on("CLANCY_NATIVE_REPORT_SPREAD") };
     if STATE.set(state).is_err() {
         return Err("the PC renderer is installed already".into());
     }

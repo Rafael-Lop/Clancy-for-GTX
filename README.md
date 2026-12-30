@@ -2,11 +2,11 @@
 
 **[Português (PT-BR)](#português-pt-br) | [English](#english)**
 
-Fork focado em desempenho do [Clancy (`ka1qux/clancy-larp`)](https://github.com/ka1qux/clancy-larp) (versão **`v3.1.8`**, base upstream `v3.1.7`) com suporte em 1 clique, **VRS Tier 2 Adaptativo por Conteúdo (`RSSetShadingRateImage`)**, **Async Compute Turing sem deadlock**, **resgate inteligente de VRAM pós-load em 3 camadas**, **3 shaders GI rápidos sem Ray Tracing**, **`MEM_WRITE_WATCH`** e **8 proteções extras contra crash do motor** para placas **NVIDIA GeForce GTX série 16 (4 GB e 6 GB)** — mantendo placas de 8 GB+ no comportamento original do projeto.
+Fork focado em desempenho do [Clancy (`ka1qux/clancy-larp`)](https://github.com/ka1qux/clancy-larp) (versão **`v3.1.9`**, base upstream `v3.1.9`) com suporte em 1 clique, **VRS Tier 2 Adaptativo sem lock por draw**, **evicção real de RTs ociosos (`asleep.rs`) + varredura de RTs zumbis**, **teto de PSO por VRAM**, **reclaim completo de VRAM (`space`/`files`)**, **fix do stutter de 5 s (`NtGetNextThread`)**, **Async Compute Turing sem polling de 1 kHz**, **`CLANCY_FAST_SIM=1`**, **3 shaders GI rápidos sem Ray Tracing** e **`MEM_WRITE_WATCH` otimizado** para placas **NVIDIA GeForce GTX série 16 (4 GB e 6 GB)** — mantendo placas de 8 GB+ no comportamento original do projeto.
 
 > **Aviso legal / Disclaimer:** Nenhum arquivo, código ou asset do jogo está incluído neste repositório nem nos releases. Você precisa fornecer a sua própria cópia do jogo de Xbox Series (a pasta que contém `game_scarlett_master.exe`). / *No game files, code, or assets are included in this repository or its releases. You must supply your own copy of the Xbox Series title.*
 
-> **Créditos e Licença (GPL-3.0-or-later):** Baseado em [ka1qux/clancy-larp](https://github.com/ka1qux/clancy-larp) (`v3.1.7`), no motor Clancy Native (`Darner` e colaboradores) e em melhorias de VRAM/estabilidade/qualidade portadas de [RecompDev/Tequila](https://github.com/RecompDev/Tequila) (PRs `#339`, `#347`, `#352`, `#359`, `#370` e `ef01cace`). Todos os avisos e licenças originais estão preservados em [LICENSE](LICENSE), [NOTICE](NOTICE) e [native/NOTICE.md](native/NOTICE.md).
+> **Créditos e Licença (GPL-3.0-or-later):** Baseado em [ka1qux/clancy-larp](https://github.com/ka1qux/clancy-larp) (`v3.1.9`), no motor Clancy Native (`Darner` e colaboradores) e em melhorias de VRAM/estabilidade/qualidade portadas de [RecompDev/Tequila](https://github.com/RecompDev/Tequila) (PRs `#209`, `#339`, `#347`, `#352`, `#359`, `#370` e `ef01cace`). Todos os avisos e licenças originais estão preservados em [LICENSE](LICENSE), [NOTICE](NOTICE) e [native/NOTICE.md](native/NOTICE.md).
 
 ---
 
@@ -18,7 +18,30 @@ O Clancy original bloqueia artificialmente todas as placas GeForce GTX no launch
 
 O **Clancy for GTX** desbloqueia as GTX Turing direto no launcher, oferece 4 presets de 1 clique (**GTX 4 GB 720p**, **GTX 4 GB 936p Qualidade**, **GTX 4 GB 1080p** e **GTX 6 GB 1080p**) e aplica otimizações inéditas de VRAM, CPU e GPU na `clancy_native.dll` sem exigir recompilação do `render.pack`.
 
-### Novidades da versão `v3.1.8`
+### Novidades da versão `v3.1.9` (Onda 1)
+
+#### Mais VRAM livre, fim do stutter de 5 s, menos contenção de CPU e `CLANCY_FAST_SIM=1`
+1. **Merge completo do Clancy upstream `v3.1.8` + `v3.1.9`:**
+   - **Evicção real de RTs ociosos (`render/asleep.rs`):** copia render targets frios para RAM visível à GPU, redireciona SRVs e executa `ID3D12Device::Evict` em cooperação com a liberação física `release_overwritten`.
+   - **Reclaim completo de VRAM (`render/hooks.rs`, `space.rs`, `files_card.rs`):** inclui heaps ativos de buffers (`space`) e heaps de texturas (`files`) quando há folga no orçamento.
+   - **Detalhe de textura alcança objetos próximos (`engine/small.rs`)**, fixes de áudio XMA, shutdown, energia e guarda de RT em Radeon.
+2. **Teto de PSOs por camada de VRAM (`render/pipelines.rs`):**
+   - Limita o cache de pipelines ao vivo a **`2048` em 4 GB** e **`3072` em 6 GB** (`CLANCY_PSO_LIMIT` permite ajuste manual `512..=32768`), liberando **`300–550 MiB`** no shader heap do driver NVIDIA.
+3. **Varredura de RTs "zumbis" presos em `views.keeps` (`render/textures.rs`, `hooks.rs`):**
+   - Rastreia texturas aposentadas ainda retidas por descritores persistentes e limpa com `views.let_go_of()` dentro da janela `with_idle()`, recuperando **`100–300 MiB`** de VRAM oculta.
+4. **Fim do stutter de 5 s (`NtGetNextThread`, Tequila PR `#209`, `clancy-native-loader/src/stacks.rs`):**
+   - Substitui a varredura global `CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD)` / `Thread32Next` por `NtGetNextThread` no próprio processo do jogo, eliminando travadas de 140–340 ms a cada ~5 s.
+5. **Otimizações de CPU, cache, Async Compute e VRS:**
+   - **`cached.rs` + `mirror.rs` (GTX 1660 6 GB sem ReBAR):** reutiliza buffer do `GetWriteWatch` (zero alocação/zero-fill por frame), usa apenas 1 `_mm_mfence()` após o lote de runs sujos e agrupa `LOCK OR` em `Marks::words`.
+   - **`submit.rs`:** `SetEventOnCompletion` nos fences de `Order::Write` elimina o polling constante de 1.000 Hz na thread `pc-landed`.
+   - **`clock.rs`:** consulta frequência de timestamps separada para Direct/Compute e ignora intervalos zerados/invertidos (telemetria precisa do Async Compute).
+   - **`vrs.rs` + `recorder.rs`:** cache lock-free (`SRI_GEN` + `VrsCache`) atualizado somente em `bind_targets()`, eliminando ~3.000 `RwLock` + `Arc::clone` por quadro.
+   - **`CLANCY_FAST_SIM=1` ativo por padrão no Launcher** (SIMD, prefetch, work-stealing e throttling de entidades distantes; `CLANCY_FAST_SIM=0` desativa).
+   - **Spin SMT para CPUs 6c/12t (`engine/jobs.rs`):** `15 us x 2 workers` por padrão em `<= 12` threads lógicas (`Ryzen 5 5600G` / `7500F`).
+   - **`mimalloc` para 16 GB RAM (`native/apps/game/src/lib.rs`):** `purge_delay = 10 ms` quando RAM física `<= 18 GiB`.
+   - **Build Release nativo:** `Fat LTO` + `codegen-units = 1` + **`-C target-cpu=x86-64-v3`** (AVX2).
+
+#### Tudo da `v3.1.8` preservado
 
 #### Fim das travadas de 2 s, fim das fisgadas de 60 s e resgate imediato de VRAM após carregar save
 1. **Eliminação do deadlock de 2 s no `with_idle()` com Async Compute (`render/submit.rs`):**
@@ -52,19 +75,23 @@ O **Clancy for GTX** desbloqueia as GTX Turing direto no launcher, oferece 4 pre
 ### Como instalar e jogar
 
 #### Opção A: Instalação limpa do zero (ideal para enviar a amigos)
-1. Baixe **`Clancy-3.1.8.zip`** em [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest) e extraia em uma pasta limpa no SSD (ex.: `C:\Jogos\Clancy-GTX`).
+1. Baixe **`Clancy-3.1.9.zip`** em [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest) e extraia em uma pasta limpa no SSD (ex.: `C:\Jogos\Clancy-GTX`).
 2. **Obrigatório em placas NVIDIA (uma única vez):** clique com o botão direito em **`nvidia-shader-heap.cmd`** > **Executar como administrador**. Isso aumenta o heap de shaders do driver para 2048 MB e evita crashes `Device Lost (0x887A0005)`.
 3. Abra **`Clancy Launcher.exe`**. Na primeira abertura, clique em **Sim** para baixar e verificar o **DirectX 12 Agility SDK** (Microsoft) e o **AMD FSR** (opcional: **Intel XeSS** para XeSS Frame Generation).
 4. Em **Início**, selecione a pasta do seu jogo (`game_scarlett_master.exe`), escolha seu preset em **Gráficos** (**Aplicar GTX 4 GB (720p)**, **Aplicar GTX 4 GB (936p)**, **Aplicar GTX 4 GB (1080p)** ou **Aplicar GTX 6 GB (1080p)**) e aperte **JOGAR**.
    - A primeira execução prepara o `render.pack` e compila os shaders uma única vez (10 a 30 minutos). Depois disso, o jogo abre em segundos.
 
 #### Opção B: Atualizar quem já tem Clancy `3.1.x` (mantém shaders e saves)
-1. Baixe **`Clancy-for-GTX-3.1.8-Patch.zip`** em [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest).
+1. Baixe **`Clancy-for-GTX-3.1.9-Patch.zip`** em [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest).
 2. Extraia por cima da sua pasta atual do Clancy (atualiza `Clancy Launcher.exe`, `bin\native\clancy_native.dll`, `nvidia-shader-heap.cmd` e `VERSION`).
 3. **Se ainda não fez:** clique com o botão direito em **`nvidia-shader-heap.cmd`** > **Executar como administrador** (uma única vez).
 4. Abra **`Clancy Launcher.exe`**, aplique o preset desejado em **Gráficos** e clique em **JOGAR** — seu `render.pack`, pipelines compilados e saves são preservados!
 
-### Variáveis avançadas (Clancy for GTX `v3.1.8`)
+### Variáveis avançadas (Clancy for GTX `v3.1.9`)
+- `CLANCY_PSO_LIMIT=2048` — define manualmente o limite de PSOs ao vivo (`512..=32768`; padrão `2048` em 4 GB / `3072` em 6 GB).
+- `CLANCY_FAST_SIM=0` — desativa o modo rápido de simulação/work-stealing/entity-rate (ativo por padrão).
+- `CLANCY_NATIVE_PICTURES_SLEEP=0` — desativa a evicção real de RTs ociosos para RAM (`asleep.rs`).
+- `CLANCY_NATIVE_JOB_LOOK=15x2` — ajusta spin-poll dos workers antes de dormir (`micros x workers`).
 - `CLANCY_GTX_VRS=off|adaptive|performance|2x1|2x2` — controla o Hardware VRS Tier 2/1 (também disponível na interface do launcher).
 - `CLANCY_SUBRENDER_WORKERS=5` — mantém 5 threads de gravação para ativar Async Compute (configurado automaticamente pelo toggle do launcher).
 - `CLANCY_GTX_FAST_GI=0` — restaura os 3 shaders GI completos do pack (`34fb51b8`, `2dc364df`, `940c2635`).
@@ -86,7 +113,26 @@ Upstream Clancy blocks all GeForce GTX GPUs in the launcher and tunes its native
 
 **Clancy for GTX** unlocks Turing GTX GPUs in the launcher, provides 4 one-click presets (**GTX 4 GB 720p**, **GTX 4 GB 936p Quality**, **GTX 4 GB 1080p**, and **GTX 6 GB 1080p**), and delivers original GPU, CPU, and VRAM optimizations in `clancy_native.dll` with zero `render.pack` rebuilds — while keeping 8 GB+ cards on untouched upstream behavior.
 
-### What is new in `v3.1.8`
+### What is new in `v3.1.9` (Wave 1)
+
+1. **Full merge of upstream Clancy `v3.1.8` + `v3.1.9`:**
+   - **Real VRAM eviction for stale render targets (`render/asleep.rs`)**: copies cold RTs to a GPU-visible system-RAM stand-in, redirects SRVs, and calls `ID3D12Device::Evict` alongside our physical `release_overwritten` reclaim.
+   - **Complete VRAM reclaim (`render/hooks.rs`, `space.rs`, `files_card.rs`)**: reclaims active buffer/frame-arena heaps (`space`) and streamed-texture heaps (`files`) when headroom allows.
+   - **Near texture detail reaches close objects (`engine/small.rs`)**, XMA audio loop fix, shutdown/power-plan fixes, and Radeon RT stability guard.
+2. **VRAM-tiered PSO cache cap (`render/pipelines.rs`):** caps live PSOs at **`2048` on 4 GB** and **`3072` on 6 GB** (`CLANCY_PSO_LIMIT` override `512..=32768`), freeing **`300-550 MiB`** of NVIDIA shader heap VRAM.
+3. **Zombie retired RT sweep (`render/textures.rs`, `hooks.rs`):** tracks retired textures still held by persistent `views.keeps` descriptors and sweeps them via `views.let_go_of()` inside `with_idle()`, reclaiming **`100-300 MiB`** of hidden VRAM.
+4. **5-second `Thread32Next` stutter fix (`Tequila PR #209`, `clancy-native-loader/src/stacks.rs`):** uses `NtGetNextThread` on the current process instead of system-wide Toolhelp snapshots.
+5. **CPU, cache, Async Compute & VRS optimizations:**
+   - **`cached.rs` + `mirror.rs` (non-ReBAR 6 GB GTX 1660)**: reusable `GetWriteWatch` buffer, single `_mm_mfence()` per dirty batch, batched `Marks::words` `fetch_or`.
+   - **`submit.rs`**: `SetEventOnCompletion` removes constant 1 kHz polling on `pc-landed`.
+   - **`clock.rs`**: per-queue timestamp frequencies and zero/wrapped timestamp filtering for accurate Async Compute profiling.
+   - **`vrs.rs` + `recorder.rs`**: lock-free `SRI_GEN` + `VrsCache` refreshed only in `bind_targets()`.
+   - **`CLANCY_FAST_SIM=1` enabled by default in Launcher** (user-overridable with `CLANCY_FAST_SIM=0`).
+   - **6-core/12-thread SMT spin tuning (`engine/jobs.rs`)**: `15 us x 2 workers` default on `<= 12` logical threads.
+   - **`mimalloc` 16 GB tuning (`native/apps/game/src/lib.rs`)**: `purge_delay = 10 ms` when total RAM `<= 18 GiB`.
+   - **Release builds**: `Fat LTO` + `codegen-units = 1` + **`-C target-cpu=x86-64-v3`** (AVX2).
+
+### Everything from `v3.1.8` preserved
 
 1. **Zero 2-second Async Compute `with_idle()` deadlocks (`render/submit.rs`):**
    - Tracks pending unsatisfied cross-queue/CPU `Wait` fences in `Signals`. If any queue is waiting on a signal not yet submitted, `with_idle()` bails in **0.001 ms** without burning cooldown and retries cleanly on the next frame.

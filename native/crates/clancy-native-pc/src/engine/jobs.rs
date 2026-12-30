@@ -95,6 +95,16 @@ struct Look {
 const USUAL: Look = Look { micros: 30, at_once: ALL };
 const ALL: u32 = 64;
 
+/// On 6-core / 12-thread CPUs (e.g. Ryzen 5 5600G / 7500F), cap concurrent spin-polling workers
+/// so SMT siblings and recording/render threads aren't starved of execution ports and cache.
+fn default_look() -> Look {
+    if std::thread::available_parallelism().map_or(16, std::num::NonZeroUsize::get) <= 12 {
+        Look { micros: 15, at_once: 2 }
+    } else {
+        USUAL
+    }
+}
+
 /// So many of them can take turns, and each has so long.
 const MOST: usize = 4;
 const TURN: Duration = Duration::from_secs(10);
@@ -418,7 +428,7 @@ pub(super) unsafe fn install(base: usize) -> Result<(), String> {
         if let Some(asked) = &asked {
             tracing::warn!("the engine: CLANCY_NATIVE_JOB_LOOK={asked} says nothing: microseconds[xworkers], up to {MOST} of them");
         }
-        vec![USUAL]
+        vec![default_look()]
     });
     tracing::info!("the engine: its workers look on before they sleep: {looks:?}");
     let _ = STATE.set(State::new(base, looks));

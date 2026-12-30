@@ -267,6 +267,9 @@ pub fn command(s: &Settings, layer: &Layer, mut env: Vec<(String, String)>, budg
     if s.on("gtx_async_compute") {
         set("CLANCY_SUBRENDER_WORKERS", "5".to_owned());
     }
+    // Enable SIMD transforms, prefetching, dynamic work-stealing, and distant entity rate throttling.
+    // Respects any manual CLANCY_FAST_SIM=0 override typed by the user.
+    set("CLANCY_FAST_SIM", "1".to_owned());
     (program_of(&layer.exe), env)
 }
 
