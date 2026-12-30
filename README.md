@@ -18,7 +18,7 @@ O Clancy original bloqueia artificialmente todas as placas GeForce GTX no launch
 
 O **Clancy for GTX** desbloqueia as GTX Turing direto no launcher, oferece 4 presets de 1 clique (**GTX 4 GB 720p**, **GTX 4 GB 936p Qualidade**, **GTX 4 GB 1080p** e **GTX 6 GB 1080p**) e aplica otimizações inéditas de VRAM, CPU e GPU na `clancy_native.dll` sem exigir recompilação do `render.pack`.
 
-### Novidades da versão `v3.1.13` (Onda 2 + merge upstream `3.1.10 -> 3.1.13`)
+### Novidades da versão `v3.1.13` (otimizações Turing + merge upstream `3.1.10 -> 3.1.13`)
 
 1. **Merge completo do Clancy upstream `v3.1.10` a `v3.1.13` (zero rebuild de `render.pack` na NVIDIA):**
    - **Evicção de texturas por uso (`render/files_heat.rs`):** prioriza manter em VRAM as texturas mais lidas e despeja primeiro as frias.
@@ -45,7 +45,7 @@ O **Clancy for GTX** desbloqueia as GTX Turing direto no launcher, oferece 4 pre
    - Objetos abaixo do primeiro limiar de distância ignoram `texture_relief::farther()`.
    - Presets **GTX 4 GB / 936p / 1080p / 6 GB** agora configuram volumétricos, SSS, deepsurface, tesselação, POM, água, cabelo, pelo, espelhos, sombras longas/grama/alpha e limites de decoração/HD.
 
-### Tudo da `v3.1.9` (Onda 1) preservado
+### Tudo da `v3.1.9` preservado
 
 #### Mais VRAM livre, fim do stutter de 5 s, menos contenção de CPU e `CLANCY_FAST_SIM=1`
 1. **Merge completo do Clancy upstream `v3.1.8` + `v3.1.9`:**
@@ -142,7 +142,7 @@ Upstream Clancy blocks all GeForce GTX GPUs in the launcher and tunes its native
 
 **Clancy for GTX** unlocks Turing GTX GPUs in the launcher, provides 4 one-click presets (**GTX 4 GB 720p**, **GTX 4 GB 936p Quality**, **GTX 4 GB 1080p**, and **GTX 6 GB 1080p**), and delivers original GPU, CPU, and VRAM optimizations in `clancy_native.dll` with zero `render.pack` rebuilds — while keeping 8 GB+ cards on untouched upstream behavior.
 
-### What is new in `v3.1.13` (Wave 2 + upstream `3.1.10 -> 3.1.13`)
+### What is new in `v3.1.13` (Turing optimizations + upstream `3.1.10 -> 3.1.13`)
 
 1. **Full merge of upstream Clancy `v3.1.10` through `v3.1.13` (zero NVIDIA `render.pack` rebuild):**
    - **Heat-based texture eviction (`render/files_heat.rs`):** keeps the most-read textures resident and evicts cold ones first.
@@ -158,7 +158,7 @@ Upstream Clancy blocks all GeForce GTX GPUs in the launcher and tunes its native
 8. **Dead RT statistics skip (`render/light.rs`):** skips `0x71883e40620a567a` (`TemporalResolve2_Opaque_FrameStatistics`) when DXR 1.1 is off (`CLANCY_GTX_SKIP_DEAD_RT=0` keeps it).
 9. **Near-object texture sharpness guard (`engine/small.rs`) + upgraded GTX presets (`system.rs`):** objects inside the first distance threshold ignore `texture_relief::farther()`, and GTX presets tune volumetrics, SSS, deepsurface, tessellation, POM, water, hair, fur, mirrors, shadows, and decoration/HD limits.
 
-### What is new in `v3.1.9` (Wave 1)
+### What is new in `v3.1.9`
 
 1. **Full merge of upstream Clancy `v3.1.8` + `v3.1.9`:**
    - **Real VRAM eviction for stale render targets (`render/asleep.rs`)**: copies cold RTs to a GPU-visible system-RAM stand-in, redirects SRVs, and calls `ID3D12Device::Evict` alongside our physical `release_overwritten` reclaim.
