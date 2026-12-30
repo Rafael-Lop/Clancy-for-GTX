@@ -294,9 +294,16 @@ impl Submission {
     }
 
     /// Drains all queues while holding their locks so no new work is submitted, then runs `f` with the GPU idle.
-    /// Returns `false` if any queue did not finish within `timeout` or the device is lost.
+    /// Returns `false` immediately (0 ms) if any queue has an unsatisfied cross-queue/CPU `Wait` that would
+    /// deadlock while locks are held, or if any queue did not finish within `timeout` or the device is lost.
     pub(crate) fn with_idle(&self, timeout: Duration, f: impl FnOnce()) -> bool {
         let mut guards: [MutexGuard<'_, Going>; QUEUES] = std::array::from_fn(|i| lock(&self.cards[i].going));
+        // With async compute active, a compute queue may have already queued a GPU Wait whose matching
+        // Write/told has not been submitted yet by another thread (now blocked on `guards`). Bailing out
+        // immediately avoids a full timeout freeze and lets the caller retry cleanly on the next frame.
+        if self.signals.has_unsatisfied_wait() {
+            return false;
+        }
         let mut targets = [0u64; QUEUES];
         for (i, g) in guards.iter_mut().enumerate() {
             self.flush(i, g);
@@ -674,6 +681,8 @@ struct Signal {
     /// Whether somebody signals the fence as the word is written: a queue, or [`Signals::told`].
     followed: bool,
     last: u64,
+    /// Highest value any queue has queued a GPU `Wait` on for this fence.
+    waited: u64,
 }
 
 /// A word and its fence that do not say the same yet.
@@ -723,17 +732,20 @@ impl Signals {
         })
     }
 
-    /// The word's fence, for one who writes `value` or waits (`None`); and whether anybody was seen to write it (now, or before).
-    fn fence(&self, address: u64, value: Option<u64>) -> Option<(ID3D12Fence, bool)> {
+    /// The word's fence, for one who writes `value` or waits (`waited`); and whether anybody was seen to write it (now, or before).
+    fn fence(&self, address: u64, value: Option<u64>, waited: Option<u64>) -> Option<(ID3D12Fence, bool)> {
         let mut all = lock(&self.all);
         let s = match all.entry(address) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
                 // SAFETY: a plain creation. (If it fails the device is gone, and the next call says it.)
                 let fence = unsafe { self.device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.ok()?;
-                e.insert(Signal { fence, followed: false, last: 0 })
+                e.insert(Signal { fence, followed: false, last: 0, waited: 0 })
             }
         };
+        if let Some(w) = waited {
+            s.waited = s.waited.max(w);
+        }
         if let Some(value) = value {
             if value < s.last {
                 self.fell.fetch_add(1, Relaxed);
@@ -747,9 +759,19 @@ impl Signals {
         Some((s.fence.clone(), s.followed))
     }
 
+    /// `true` if any queue has a GPU `Wait` whose matching `Write`/`told` has not yet been submitted
+    /// (and whose fence has not already completed), or is waiting on a CPU memory word (`!by_card`).
+    fn has_unsatisfied_wait(&self) -> bool {
+        let pending_gpu = lock(&self.all).values().any(|s| {
+            // SAFETY: plain fence completion query on a live fence.
+            s.waited > s.last && unsafe { s.fence.GetCompletedValue() } < s.waited
+        });
+        pending_gpu || (self.any_late() && lock(&self.late).iter().any(|l| !l.by_card))
+    }
+
     fn write(&self, queue: &ID3D12CommandQueue, address: u64, value: u64) {
         self.writes.fetch_add(1, Relaxed);
-        let Some((fence, _)) = self.fence(address, Some(value)) else { return };
+        let Some((fence, _)) = self.fence(address, Some(value), None) else { return };
         // SAFETY: a fence that lives as long as `self`.
         let _ = unsafe { queue.Signal(&fence, value) };
         self.is_late(Late { address, value, fence, by_card: true, behind: None });
@@ -757,7 +779,7 @@ impl Signals {
 
     fn wait(&self, queue: &ID3D12CommandQueue, address: u64, value: u64) {
         self.waits.fetch_add(1, Relaxed);
-        let Some((fence, followed)) = self.fence(address, None) else { return };
+        let Some((fence, followed)) = self.fence(address, None, Some(value)) else { return };
         // SAFETY: as above, and a plain query.
         let there = unsafe {
             let _ = queue.Wait(&fence, value);
@@ -773,7 +795,7 @@ impl Signals {
     /// (What the processor wrote before it says the word may still be on its way to the card: `mapper` has the word follow it.)
     fn told(&self, address: u64, value: u64, mapper: &Mapper) {
         self.told.fetch_add(1, Relaxed);
-        let Some((fence, _)) = self.fence(address, Some(value)) else { return };
+        let Some((fence, _)) = self.fence(address, Some(value), None) else { return };
         if mapper.says(&fence, value) {
             return;
         }

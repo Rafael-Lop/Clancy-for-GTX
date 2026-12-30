@@ -1,12 +1,12 @@
-Clancy for GTX v3.1.7 - como instalar e jogar
+Clancy for GTX v3.1.8 - como instalar e jogar
 =============================================
 
 Fork otimizado do Clancy (ka1qux/clancy-larp, base 3.1.7) com suporte em 1 clique,
 VRS Tier 2 Adaptativo por Conteúdo (celular e textos em 1x1 nítido), Async Compute
-Turing, promoção de render targets quentes em VRAM, snapshots de 4 MiB, MEM_WRITE_WATCH,
-3 shaders GI rápidos sem Ray Tracing, 8 proteções extras contra crash do motor e
-4 presets recomendados (720p, 936p Qualidade, 1080p e 6 GB 1080p) para placas
-NVIDIA GeForce GTX série 16 (4 GB e 6 GB).
+Turing sem deadlock, resgate inteligente de VRAM pós-load em 3 camadas, snapshots
+de 4 MiB, MEM_WRITE_WATCH, 3 shaders GI rápidos sem Ray Tracing, 8 proteções extras
+contra crash do motor e 4 presets recomendados (720p, 936p Qualidade, 1080p e
+6 GB 1080p) para placas NVIDIA GeForce GTX série 16 (4 GB e 6 GB).
 Usa a SUA cópia do jogo (a pasta com game_scarlett_master.exe). Nenhum
 arquivo do jogo vem incluído.
 

@@ -25,14 +25,31 @@ pub(super) const RECLAIM_OUTSIDE: u64 = 128 << 20;
 pub(super) const RECLAIM_FORCED_OUTSIDE: u64 = 256 << 20;
 /// Room required under the card's budget to reclaim demoted allocations on the normal path.
 pub(super) const RECLAIM_ROOM: u64 = 128 << 20;
-/// Minimum interval between reclaim passes.
+/// Minimum interval between reclaim passes on Standard (8 GB+) GPUs.
 const RECLAIM_COOLDOWN: Duration = Duration::from_secs(60);
+/// Fast rescue cooldown on 4/6 GB GPUs when eviction spikes (+128 MiB) or after loading a save.
+const RECLAIM_FAST_COOLDOWN: Duration = Duration::from_secs(8);
+/// Cooldown when frame time degrades severely (>= 82 ms) with significant VRAM evicted on 4/6 GB GPUs.
+const RECLAIM_SEVERE_COOLDOWN: Duration = Duration::from_secs(30);
+/// Steady-state cooldown on 4/6 GB GPUs when eviction is flat and frame times are healthy (avoids 60s hitches).
+const RECLAIM_STEADY_COOLDOWN: Duration = Duration::from_secs(180);
+/// Brief retry backoff when `with_idle()` bailed out (e.g. pending async-compute wait).
+const RECLAIM_RETRY_BACKOFF: Duration = Duration::from_millis(500);
+/// Eviction jump above the last successful reclaim that triggers an immediate fast rescue.
+const RECLAIM_SPIKE_DELTA: u64 = 128 << 20;
 /// Pageables evicted and made resident together per batch.
 const RECLAIM_CHUNK: usize = 16;
 
+#[derive(Default)]
+struct ReclaimState {
+    last_ok: Option<Instant>,
+    last_outside: u64,
+    last_skip: Option<Instant>,
+}
+
 static BYTES: AtomicU64 = AtomicU64::new(0);
 static RECLAIM_WANTED: AtomicBool = AtomicBool::new(false);
-static LAST_RECLAIM: Mutex<Option<Instant>> = Mutex::new(None);
+static LAST_RECLAIM: Mutex<ReclaimState> = Mutex::new(ReclaimState { last_ok: None, last_outside: 0, last_skip: None });
 
 /// Bytes of ours that count as the card's and lie outside, when that was looked at last.
 pub(crate) fn bytes() -> u64 {
@@ -45,54 +62,119 @@ pub(super) fn reclaim_on() -> bool {
     *ON.get_or_init(|| !std::env::var("CLANCY_CARD_RECLAIM").is_ok_and(|v| matches!(v.trim(), "0" | "off")))
 }
 
-/// Schedules a one-shot residency reclaim at the next frame boundary.
+/// Schedules a one-shot residency reclaim at the next frame boundary (e.g. after save load / world re-entry).
 pub(super) fn ask_reclaim() {
     if reclaim_on() {
         RECLAIM_WANTED.store(true, Relaxed);
     }
 }
 
-/// Takes a pending reclaim request, or triggers one automatically when significant VRAM has been
-/// demoted to system RAM (`outside >= RECLAIM_OUTSIDE` with headroom, or `outside >= forced_outside`
-/// on a full card so hot render targets are promoted back ahead of cold textures), respecting cooldown.
-pub(super) fn take_reclaim_if_needed(outside: u64, used: u64, room: u64) -> bool {
-    if !reclaim_on() {
+/// Pure policy decision for whether a residency reclaim should be attempted now.
+/// Does NOT stamp cooldown; the caller records success via [`note_reclaim_done`] or bailout via [`note_reclaim_skipped`].
+fn should_reclaim_policy(
+    tier: card::VramTier,
+    outside: u64,
+    used: u64,
+    room: u64,
+    frame_ms: f32,
+    in_world: bool,
+    requested: bool,
+    state: &ReclaimState,
+    now: Instant,
+) -> bool {
+    if state.last_skip.is_some_and(|t| now.saturating_duration_since(t) < RECLAIM_RETRY_BACKOFF) {
         return false;
     }
-    let forced_outside = match card::tier() {
+    let has_headroom = used + RECLAIM_ROOM <= room;
+    if matches!(tier, card::VramTier::Standard) {
+        let should = (requested && outside >= RECLAIM_OUTSIDE && has_headroom)
+            || (outside >= RECLAIM_OUTSIDE && has_headroom)
+            || outside >= RECLAIM_FORCED_OUTSIDE;
+        return should && state.last_ok.is_none_or(|t| now.saturating_duration_since(t) >= RECLAIM_COOLDOWN);
+    }
+    // Never waste a reclaim pass (or burn its cooldown) on a loading screen where the new world's RTs aren't hot yet.
+    if !in_world {
+        return false;
+    }
+    let forced_outside = match tier {
         card::VramTier::Small4Gb => 192 << 20,
         card::VramTier::Medium6Gb | card::VramTier::Standard => RECLAIM_FORCED_OUTSIDE,
     };
-    let requested = RECLAIM_WANTED.swap(false, Relaxed);
-    let has_headroom = used + RECLAIM_ROOM <= room;
-    let should = (requested && outside >= RECLAIM_OUTSIDE && has_headroom)
-        || (outside >= RECLAIM_OUTSIDE && has_headroom)
-        || outside >= forced_outside;
-    if !should {
+    let significant = outside >= forced_outside || (outside >= RECLAIM_OUTSIDE && has_headroom);
+    if !significant {
         return false;
     }
-    let mut last = LAST_RECLAIM.lock().unwrap_or_else(|e| e.into_inner());
-    if last.is_some_and(|t| t.elapsed() < RECLAIM_COOLDOWN) {
-        return false;
+    let Some(last_ok) = state.last_ok else {
+        return true;
+    };
+    let elapsed = now.saturating_duration_since(last_ok);
+    // 1. Acute eviction spike (+128 MiB above previous reclaim) or explicit post-load world re-entry request.
+    if (requested || outside >= state.last_outside.saturating_add(RECLAIM_SPIKE_DELTA)) && elapsed >= RECLAIM_FAST_COOLDOWN {
+        return true;
     }
-    *last = Some(Instant::now());
-    true
+    // 2. Severe PCIe-eviction thrash (frame time >= 82 ms with significant VRAM outside): rescue promptly.
+    if frame_ms >= 82.0 && elapsed >= RECLAIM_SEVERE_COOLDOWN {
+        return true;
+    }
+    // 3. Steady-state maintenance: avoid minute-by-minute 100ms hitches when VRAM pressure is flat & smooth.
+    if elapsed >= RECLAIM_STEADY_COOLDOWN && (outside > state.last_outside.saturating_add(32 << 20) || frame_ms >= 58.0) {
+        return true;
+    }
+    false
 }
 
-/// Evicts and immediately makes resident `items` in small batches while the GPU is idle,
-/// prompting WDDM to promote allocations that were demoted to system RAM back into local VRAM.
-/// When `cold` is non-empty, its residency priority is lowered first so WDDM evicts cold textures
-/// rather than the hot render targets being promoted.
+/// Checks whether a residency reclaim should be attempted at this frame boundary.
+/// Only consumes a pending `ask_reclaim()` once the reclaim actually succeeds via [`note_reclaim_done`].
+pub(super) fn should_reclaim(outside: u64, used: u64, room: u64, frame_ms: f32, in_world: bool) -> bool {
+    if !reclaim_on() {
+        return false;
+    }
+    let requested = RECLAIM_WANTED.load(Relaxed);
+    let state = LAST_RECLAIM.lock().unwrap_or_else(|e| e.into_inner());
+    should_reclaim_policy(card::tier(), outside, used, room, frame_ms, in_world, requested, &state, Instant::now())
+}
+
+/// Records a completed residency reclaim so cooldown and eviction-spike baseline update only on success.
+pub(super) fn note_reclaim_done(outside: u64) {
+    RECLAIM_WANTED.store(false, Relaxed);
+    let mut state = LAST_RECLAIM.lock().unwrap_or_else(|e| e.into_inner());
+    state.last_ok = Some(Instant::now());
+    state.last_outside = outside;
+    state.last_skip = None;
+}
+
+/// Records a skipped/bailed reclaim attempt (e.g. async-compute cross-queue wait in flight) without
+/// burning the main cooldown so the rescue retries cleanly a fraction of a second later.
+pub(super) fn note_reclaim_skipped() {
+    let mut state = LAST_RECLAIM.lock().unwrap_or_else(|e| e.into_inner());
+    state.last_skip = Some(Instant::now());
+}
+
+/// Evicts and immediately makes resident `items` (active per-frame hot RTs) in small batches while the GPU
+/// is idle, prompting WDDM to promote demoted allocations back into local VRAM.
+/// Applies 3-tier WDDM residency priorities: `cold` -> LOW, `normal` -> NORMAL, `items` -> HIGH, so only
+/// genuinely active per-frame render targets compete for top GDDR6 residency.
 /// Returns `(reclaimed_count, reclaimed_bytes)`.
-pub(super) fn reclaim_pageables(device: &ID3D12Device, items: &[(ID3D12Pageable, u64)], cold: &[ID3D12Pageable]) -> (usize, u64) {
+pub(super) fn reclaim_pageables(
+    device: &ID3D12Device,
+    items: &[(ID3D12Pageable, u64)],
+    normal: &[ID3D12Pageable],
+    cold: &[ID3D12Pageable],
+) -> (usize, u64) {
     use windows::Win32::Graphics::Direct3D12::{
-        D3D12_RESIDENCY_PRIORITY_HIGH, D3D12_RESIDENCY_PRIORITY_LOW, ID3D12Device1,
+        D3D12_RESIDENCY_PRIORITY_HIGH, D3D12_RESIDENCY_PRIORITY_LOW, D3D12_RESIDENCY_PRIORITY_NORMAL, ID3D12Device1,
     };
     use windows::core::Interface;
     if let Ok(dev1) = device.cast::<ID3D12Device1>() {
         if !cold.is_empty() {
             let list: Vec<Option<ID3D12Pageable>> = cold.iter().map(|p| Some(p.clone())).collect();
             let prios = vec![D3D12_RESIDENCY_PRIORITY_LOW; list.len()];
+            // SAFETY: live pageables; both slices live for the call.
+            let _ = unsafe { dev1.SetResidencyPriority(list.len() as u32, list.as_ptr(), prios.as_ptr()) };
+        }
+        if !normal.is_empty() {
+            let list: Vec<Option<ID3D12Pageable>> = normal.iter().map(|p| Some(p.clone())).collect();
+            let prios = vec![D3D12_RESIDENCY_PRIORITY_NORMAL; list.len()];
             // SAFETY: live pageables; both slices live for the call.
             let _ = unsafe { dev1.SetResidencyPriority(list.len() as u32, list.as_ptr(), prios.as_ptr()) };
         }
@@ -389,9 +471,33 @@ mod tests {
         let res = res.unwrap();
         let va_before = unsafe { res.GetGPUVirtualAddress() };
         let pageable: ID3D12Pageable = res.cast().unwrap();
-        let (n, b) = reclaim_pageables(&gpu.device, &[(pageable, 65536)], &[]);
+        let (n, b) = reclaim_pageables(&gpu.device, &[(pageable, 65536)], &[], &[]);
         assert_eq!((n, b), (1, 65536));
         assert_eq!(unsafe { res.GetGPUVirtualAddress() }, va_before);
         assert_eq!(gpu.complaints(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn small4gb_reclaim_policy_avoids_60s_hitches_and_rescues_save_load_spikes() {
+        let t0 = Instant::now();
+        let mut st = ReclaimState::default();
+        // Loading screen (`in_world = false`): never burn reclaim on loading screen!
+        assert!(!should_reclaim_policy(card::VramTier::Small4Gb, 400 * MIB, 4200 * MIB, 3100 * MIB, 33.0, false, false, &st, t0));
+        // First time in world with 400 MiB outside: fires immediately.
+        assert!(should_reclaim_policy(card::VramTier::Small4Gb, 400 * MIB, 4200 * MIB, 3100 * MIB, 50.0, true, false, &st, t0));
+        st.last_ok = Some(t0);
+        st.last_outside = 400 * MIB;
+        // 60 seconds later, steady city gameplay (70ms, flat 420 MiB outside): MUST NOT hitch every 60s!
+        assert!(!should_reclaim_policy(card::VramTier::Small4Gb, 420 * MIB, 4400 * MIB, 3100 * MIB, 70.0, true, false, &st, t0 + Duration::from_secs(60)));
+        // Save-load eviction spike (+300 MiB -> 700 MiB) just 10s later: fast rescue fires!
+        assert!(should_reclaim_policy(card::VramTier::Small4Gb, 700 * MIB, 4800 * MIB, 3100 * MIB, 90.0, true, false, &st, t0 + Duration::from_secs(10)));
+        // Explicit post-load world re-entry request 10s later: fast rescue fires!
+        assert!(should_reclaim_policy(card::VramTier::Small4Gb, 420 * MIB, 4400 * MIB, 3100 * MIB, 60.0, true, true, &st, t0 + Duration::from_secs(10)));
+        // Severe PCIe eviction thrash (90ms) with flat eviction: rescues at 30s.
+        assert!(should_reclaim_policy(card::VramTier::Small4Gb, 450 * MIB, 4500 * MIB, 3100 * MIB, 90.0, true, false, &st, t0 + Duration::from_secs(30)));
+        // Brief skip backoff suppresses tight spinning for 500ms, then allows retry.
+        st.last_skip = Some(t0 + Duration::from_secs(10));
+        assert!(!should_reclaim_policy(card::VramTier::Small4Gb, 700 * MIB, 4800 * MIB, 3100 * MIB, 90.0, true, true, &st, t0 + Duration::from_secs(10) + Duration::from_millis(200)));
+        assert!(should_reclaim_policy(card::VramTier::Small4Gb, 700 * MIB, 4800 * MIB, 3100 * MIB, 90.0, true, true, &st, t0 + Duration::from_secs(11)));
     }
 }

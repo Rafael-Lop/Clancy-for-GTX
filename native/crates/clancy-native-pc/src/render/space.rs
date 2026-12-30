@@ -2375,12 +2375,28 @@ impl Space {
         sparse >= 12
     }
 
+    /// `true` when sparse heap fragmentation is severe (e.g. right after loading a save, where 40-140
+    /// half-empty heaps waste 300-700 MiB of VRAM) so the caller can compact up to 48 heaps in one pass.
+    pub(crate) fn heavy_fragmentation(&self) -> bool {
+        if !self.copies || !compact_enabled() || matches!(card::tier(), card::VramTier::Standard) {
+            return false;
+        }
+        let b = self.lock();
+        let free_bytes = b.free_count as u64 * GRANULE;
+        if free_bytes < (256u64 << 20) {
+            return false;
+        }
+        let half_cap = (self.heap_bytes / GRANULE / 2) as u32;
+        let sparse = b.heaps.iter().filter(|h| h.heap.is_some() && !h.shows.is_empty() && h.used > 0 && h.used <= half_cap && h.queued == 0).count();
+        sparse >= 40
+    }
+
     /// Compacts up to `max_heaps` sparsest dealt VRAM heaps into existing free tiles of denser heaps while all GPU
     /// queues are idle, freeing the emptied heaps immediately back to WDDM. Safe ONLY for `copies == true` (`UNSEEN`
     /// dealt heaps with `cpu == 0`, so no CPU mapped pointers exist and all references go through reserved windows).
     /// Returns `(freed_heaps, freed_bytes)`.
     pub(crate) fn compact_idle(&self, max_heaps: usize) -> (usize, u64) {
-        const MAX_TILES: usize = 256; // <= 16 MiB copied per pass (< 0.2 ms at 192 GB/s GDDR6)
+        let max_tiles = (max_heaps * 16).clamp(256, 768); // <= 48 MiB copied on GDDR6 (~0.25 ms at 192 GB/s)
         if !self.copies {
             return (0, 0);
         }
@@ -2414,7 +2430,7 @@ impl Space {
             let next_move = move_tiles + u;
             let next_src_free = src_free_tiles + f;
             let other_free = b.free_count.saturating_sub(next_src_free);
-            if next_move > MAX_TILES || next_move > other_free {
+            if next_move > max_tiles || next_move > other_free {
                 break;
             }
             sources.push(h_id);

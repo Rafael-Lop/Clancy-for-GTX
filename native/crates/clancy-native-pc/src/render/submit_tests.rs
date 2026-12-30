@@ -506,3 +506,26 @@ fn a_thread_follows_the_queues() {
     println!("{:.0} us for a batch there and back", began.elapsed().as_micros() as f64 / 200.0);
     b.quiet();
 }
+
+/// When an async compute queue has queued a GPU `Wait` whose matching `Write` has not yet been
+/// submitted, `with_idle()` must bail immediately in <50ms rather than deadlocking for the full timeout,
+/// and succeed immediately once the matching `Write` is submitted.
+#[test]
+fn with_idle_bails_immediately_on_unsatisfied_cross_queue_wait() {
+    let Some(b) = Bench::new() else { return };
+    let word = Box::leak(Box::new(AtomicU64::new(0)));
+    let addr = word.as_ptr() as u64;
+    // Queue a compute Wait before its matching graphics Write is submitted (classic async-compute race).
+    b.s.go(1, vec![Order::Wait { address: addr, value: 1 }]);
+    let began = Instant::now();
+    let ran = b.s.with_idle(Duration::from_secs(2), || panic!("must not run while wait is unsatisfied"));
+    let elapsed = began.elapsed();
+    assert!(!ran, "with_idle must bail when a cross-queue wait is unsatisfied");
+    assert!(elapsed < Duration::from_millis(50), "with_idle stalled for {elapsed:?} instead of bailing immediately");
+    // Now submit the matching Write on queue 0: with_idle must drain cleanly and run its closure.
+    b.s.go(0, vec![Order::Write { address: addr, value: 1 }]);
+    let mut executed = false;
+    let ok = b.s.with_idle(Duration::from_secs(2), || executed = true);
+    assert!(ok && executed, "with_idle should succeed once matching Write is submitted");
+    b.quiet();
+}
