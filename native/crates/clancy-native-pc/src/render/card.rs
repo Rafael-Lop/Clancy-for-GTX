@@ -16,6 +16,11 @@ use windows::core::{Interface, PCSTR};
 use super::{crash, crawl, cvv, driver_profile, renewed, sampler_places, streamline};
 use crate::d3d::err;
 
+#[path = "governor.rs"]
+pub(super) mod governor;
+#[path = "residency.rs"]
+mod residency;
+
 /// What this renderer cannot do without, as far as a device says it can.
 #[derive(Clone, Copy, Debug, Default)]
 struct Can {
@@ -359,9 +364,11 @@ static REFUSED: Mutex<Option<Instant>> = Mutex::new(None);
 
 /// A frame ended: whether the card's memory is short is looked at anew.
 pub(super) fn look() {
-    let refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|until| Instant::now() < until);
+    let now = Instant::now();
+    let refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner).is_some_and(|until| now < until);
     let was = IS_SHORT.load(Relaxed);
     let there = memory_used();
+    governor::frame(now, there);
     let short = refused || there.is_some_and(|[used, room]| is_short(was, used, room));
     if short {
         WAS_SHORT.store(true, Relaxed);
@@ -452,7 +459,7 @@ const KEPT: Duration = Duration::from_secs(5);
 /// Whether memory nothing has been in since then goes back to the card. (By the clock and not by frames alone: those are longest when there is not
 /// enough memory.)
 pub(super) fn is_done_with(since: Instant) -> bool {
-    short() || since.elapsed() >= KEPT
+    short() || governor::urgent() || since.elapsed() >= KEPT
 }
 
 /// As [`is_done_with`], for empty buffer heap stock: a larger card keeps its stock until it is all but full ([`no_stock`]).
@@ -482,8 +489,16 @@ pub(super) fn memory() -> Option<[u64; 3]> {
     Some([used, room, beside])
 }
 
-/// The same in a few words, for the log.
+/// The bytes in the card's memory, and how many Windows gives this process, whatever limit of ours is below that.
+pub(super) fn memory_by_windows() -> Option<[u64; 2]> {
+    memory_of(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)
+}
+
+/// [`memory`] in a few words, for the log.
 pub(super) fn memory_line([used, room, beside]: [u64; 3]) -> String {
+    if let Some(line) = governor::line() {
+        return format!("{} of {} MiB on the card, {} beside it (DXGI); {line}", used >> 20, room >> 20, beside >> 20);
+    }
     let strayed = super::strayed::bytes();
     let moved = if strayed < super::strayed::WORTH_A_WORD { String::new() } else { format!(" ({} MiB of the card's moved out by Windows)", strayed >> 20) };
     format!("{} of {} MiB on the card, {} beside it{moved}", used >> 20, room >> 20, beside >> 20)

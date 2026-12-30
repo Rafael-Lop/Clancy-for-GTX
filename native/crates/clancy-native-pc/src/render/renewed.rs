@@ -122,6 +122,75 @@ fn gtx_fast_gi() -> bool {
     })
 }
 
+/// `CLANCY_GTX_OPT_SHADERS=0`: disables the 43 bit-exact optimized native shaders ported from Tequila v1.0.0.
+fn opt_shaders_on() -> bool {
+    static IS: OnceLock<bool> = OnceLock::new();
+    *IS.get_or_init(|| {
+        let is = !is_off(std::env::var("CLANCY_GTX_OPT_SHADERS").ok().as_deref());
+        if !is {
+            tracing::info!("PC renderer: optimized native shader overrides disabled (CLANCY_GTX_OPT_SHADERS=0)");
+        }
+        is
+    })
+}
+
+/// A precompiled non-RT optimized shader ported from Tequila v1.0.0 (GPL-3.0-or-later).
+/// Applied only when the pack entry's serialized `VSH5` binding bytes match `expected_binds`
+/// bit-for-bit (BLAKE3 prefix) and its declared `PSV0` bindings are a subset of the pack's.
+struct OptShader {
+    hash: u64,
+    stage: Stage,
+    expected_binds: &'static str,
+    nvidia_only: bool,
+    dxil: &'static [u8],
+}
+
+static OPT_SHADERS: &[OptShader] = &[
+    OptShader { hash: 0x0d9d_1c59_733d_6340, stage: Stage::Mesh, expected_binds: "70d04ed6ba0cf474", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/0d9d1c59733d6340.mesh.dxil") },
+    OptShader { hash: 0x18bb_b989_c875_c8fb, stage: Stage::Mesh, expected_binds: "1ba8627acbc9b0ea", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/18bbb989c875c8fb.mesh.dxil") },
+    OptShader { hash: 0x2f03_a2df_1050_3cef, stage: Stage::Compute, expected_binds: "262d988e35347c52", nvidia_only: true, dxil: include_bytes!("../../shaders/programs/opt/2f03a2df10503cef.compute.dxil") },
+    OptShader { hash: 0x321d_411b_20a3_5ef9, stage: Stage::Mesh, expected_binds: "6243898db34608ec", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/321d411b20a35ef9.mesh.dxil") },
+    OptShader { hash: 0x3711_fdad_4565_38a1, stage: Stage::Pixel, expected_binds: "29de5d2dc6a5a9cc", nvidia_only: true, dxil: include_bytes!("../../shaders/programs/opt/3711fdad456538a1.pixel.dxil") },
+    OptShader { hash: 0x3711_fdad_4565_38a1, stage: Stage::Quad, expected_binds: "2b5a498b7e774c44", nvidia_only: true, dxil: include_bytes!("../../shaders/programs/opt/3711fdad456538a1.quad-mask-pixel.dxil") },
+    OptShader { hash: 0x3b47_1c12_2be7_9b3e, stage: Stage::Compute, expected_binds: "2b5799969c905409", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/3b471c122be79b3e.compute.dxil") },
+    OptShader { hash: 0x3e69_92c0_64c7_2c10, stage: Stage::Mesh, expected_binds: "57c21e5923ad785c", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/3e6992c064c72c10.mesh.dxil") },
+    OptShader { hash: 0x41b1_fbed_3ee9_b8ff, stage: Stage::Mesh, expected_binds: "6ff622d7dfe76b91", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/41b1fbed3ee9b8ff.mesh.dxil") },
+    OptShader { hash: 0x422b_8982_321f_5205, stage: Stage::Compute, expected_binds: "1de968086fdc61b2", nvidia_only: true, dxil: include_bytes!("../../shaders/programs/opt/422b8982321f5205.compute.dxil") },
+    OptShader { hash: 0x488b_335d_556e_f168, stage: Stage::Pixel, expected_binds: "da0336e6bc753d99", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/488b335d556ef168.pixel.dxil") },
+    OptShader { hash: 0x488b_335d_556e_f168, stage: Stage::Quad, expected_binds: "8b0a24977a5f5db1", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/488b335d556ef168.quad-mask-pixel.dxil") },
+    OptShader { hash: 0x4ee6_e34d_8e00_8c63, stage: Stage::Mesh, expected_binds: "6ff622d7dfe76b91", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/4ee6e34d8e008c63.mesh.dxil") },
+    OptShader { hash: 0x573d_1857_e903_fab5, stage: Stage::Pixel, expected_binds: "bc2092d74ff1fcac", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/573d1857e903fab5.pixel.dxil") },
+    OptShader { hash: 0x573d_1857_e903_fab5, stage: Stage::Quad, expected_binds: "f42cabc3002da2bd", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/573d1857e903fab5.quad-mask-pixel.dxil") },
+    OptShader { hash: 0x5c62_24a6_bc3a_4066, stage: Stage::Compute, expected_binds: "26d9d6d93414a1d9", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/5c6224a6bc3a4066.compute.dxil") },
+    OptShader { hash: 0x5cde_73a5_84c9_955a, stage: Stage::Mesh, expected_binds: "796bde05973fe1f7", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/5cde73a584c9955a.mesh.dxil") },
+    OptShader { hash: 0x64ea_0f34_28db_6a24, stage: Stage::Pixel, expected_binds: "2c31cb2df531d714", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/64ea0f3428db6a24.pixel.dxil") },
+    OptShader { hash: 0x64ea_0f34_28db_6a24, stage: Stage::Quad, expected_binds: "420737f8a32d2ece", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/64ea0f3428db6a24.quad-mask-pixel.dxil") },
+    OptShader { hash: 0x6539_386a_badf_88c7, stage: Stage::Pixel, expected_binds: "fe1dde6629a58531", nvidia_only: true, dxil: include_bytes!("../../shaders/programs/opt/6539386abadf88c7.pixel.dxil") },
+    OptShader { hash: 0x6539_386a_badf_88c7, stage: Stage::Quad, expected_binds: "d7b4eda29c838200", nvidia_only: true, dxil: include_bytes!("../../shaders/programs/opt/6539386abadf88c7.quad-mask-pixel.dxil") },
+    OptShader { hash: 0x6800_ca45_31a4_15e8, stage: Stage::Quad, expected_binds: "a00ff4bc84da1c5b", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/6800ca4531a415e8.quad-mask-pixel.dxil") },
+    OptShader { hash: 0x7923_14ea_e4f7_da77, stage: Stage::Mesh, expected_binds: "57c21e5923ad785c", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/792314eae4f7da77.mesh.dxil") },
+    OptShader { hash: 0x7bde_fdfd_e461_f6e3, stage: Stage::Pixel, expected_binds: "424d2e3960730684", nvidia_only: true, dxil: include_bytes!("../../shaders/programs/opt/7bdefdfde461f6e3.pixel.dxil") },
+    OptShader { hash: 0x7bde_fdfd_e461_f6e3, stage: Stage::Quad, expected_binds: "06273df02bf5ba90", nvidia_only: true, dxil: include_bytes!("../../shaders/programs/opt/7bdefdfde461f6e3.quad-mask-pixel.dxil") },
+    OptShader { hash: 0x84ca_b312_955c_0693, stage: Stage::Compute, expected_binds: "abc0ab29a968e087", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/84cab312955c0693.compute.dxil") },
+    OptShader { hash: 0x9037_76ba_469c_8bac, stage: Stage::Mesh, expected_binds: "6dcbfb955968451d", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/903776ba469c8bac.mesh.dxil") },
+    OptShader { hash: 0x9146_291b_38ea_9ce1, stage: Stage::Compute, expected_binds: "0e5f8ae5df1a1bca", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/9146291b38ea9ce1.compute.dxil") },
+    OptShader { hash: 0x93cb_d0fb_e56c_13e3, stage: Stage::Compute, expected_binds: "9abbfed6490d9af0", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/93cbd0fbe56c13e3.compute.dxil") },
+    OptShader { hash: 0xadb3_ace5_98f9_5ee2, stage: Stage::Mesh, expected_binds: "f70a7a1b8bf530f5", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/adb3ace598f95ee2.mesh.dxil") },
+    OptShader { hash: 0xb36c_288f_ccc7_67b0, stage: Stage::Pixel, expected_binds: "e8a59a624a5e5615", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/b36c288fccc767b0.pixel.dxil") },
+    OptShader { hash: 0xb36c_288f_ccc7_67b0, stage: Stage::Quad, expected_binds: "d689bb90d49978ec", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/b36c288fccc767b0.quad-mask-pixel.dxil") },
+    OptShader { hash: 0xb7a8_1f5b_96f4_ca93, stage: Stage::Mesh, expected_binds: "efd5dfb6620129fb", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/b7a81f5b96f4ca93.mesh.dxil") },
+    OptShader { hash: 0xc944_3dc5_23f5_1e29, stage: Stage::Pixel, expected_binds: "0dab370b0cb23469", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/c9443dc523f51e29.pixel.dxil") },
+    OptShader { hash: 0xc944_3dc5_23f5_1e29, stage: Stage::Quad, expected_binds: "308f379835fde5ee", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/c9443dc523f51e29.quad-mask-pixel.dxil") },
+    OptShader { hash: 0xc962_201c_ddbd_d7dd, stage: Stage::Mesh, expected_binds: "04bbb28c82742bd2", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/c962201cddbdd7dd.mesh.dxil") },
+    OptShader { hash: 0xca2e_b17e_bc82_d5bf, stage: Stage::Mesh, expected_binds: "1f074af35dc199ca", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/ca2eb17ebc82d5bf.mesh.dxil") },
+    OptShader { hash: 0xd9fc_b8a4_425f_c59b, stage: Stage::Quad, expected_binds: "18a7f39701bc0114", nvidia_only: true, dxil: include_bytes!("../../shaders/programs/opt/d9fcb8a4425fc59b.quad-mask-pixel.dxil") },
+    OptShader { hash: 0xda22_b2ad_fd4f_76d3, stage: Stage::Mesh, expected_binds: "61c30b48f019d267", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/da22b2adfd4f76d3.mesh.dxil") },
+    OptShader { hash: 0xe5e9_af2b_bd2c_006a, stage: Stage::Pixel, expected_binds: "98e705dc77e77434", nvidia_only: true, dxil: include_bytes!("../../shaders/programs/opt/e5e9af2bbd2c006a.pixel.dxil") },
+    OptShader { hash: 0xe5e9_af2b_bd2c_006a, stage: Stage::Quad, expected_binds: "9b1b8957a1868ca4", nvidia_only: true, dxil: include_bytes!("../../shaders/programs/opt/e5e9af2bbd2c006a.quad-mask-pixel.dxil") },
+    OptShader { hash: 0xe6d8_226a_6870_f577, stage: Stage::Compute, expected_binds: "7a24bd7ee69b7b4a", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/e6d8226a6870f577.compute.dxil") },
+    OptShader { hash: 0xea2e_adde_5509_0b27, stage: Stage::Mesh, expected_binds: "57c21e5923ad785c", nvidia_only: false, dxil: include_bytes!("../../shaders/programs/opt/ea2eadde55090b27.mesh.dxil") },
+];
+
 fn is_off(value: Option<&str>) -> bool {
     value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
 }
@@ -134,6 +203,10 @@ static SHORT_OF_MEMORY: AtomicBool = AtomicBool::new(false);
 static SUN: AtomicBool = AtomicBool::new(false);
 /// The renderer's card has no DXR 1.1 ray tracing, so [`GTX_FAST_GI`] runs.
 static NO_RAYS_GI: AtomicBool = AtomicBool::new(false);
+/// Whether [`OPT_SHADERS`] overrides are enabled for this run.
+static OPT_ENABLED: AtomicBool = AtomicBool::new(false);
+/// Whether the renderer's card is NVIDIA (gates `nvidia_only` entries in [`OPT_SHADERS`]).
+static IS_NVIDIA: AtomicBool = AtomicBool::new(false);
 
 /// Says what the renderer draws with: the maker of its card, its name and driver (as Windows counts them), whether this is Wine, and whether it traces rays.
 /// Before the first program is asked for.
@@ -152,6 +225,14 @@ pub(super) fn drawn_with(vendor: u32, name: &str, driver: u64, wine: bool, trace
     NO_RAYS_GI.store(fast_gi, Relaxed);
     if fast_gi {
         tracing::info!("PC renderer: no hardware DXR 1.1 rays: using Clancy for GTX fast GI shaders (34fb51b8a0312e82, 2dc364df5d3278b8, 940c2635dc1312f4; CLANCY_GTX_FAST_GI=0 disables)");
+    }
+    let nvidia = vendor == NVIDIA;
+    let opt = opt_shaders_on();
+    IS_NVIDIA.store(nvidia, Relaxed);
+    OPT_ENABLED.store(opt, Relaxed);
+    if opt {
+        let active = OPT_SHADERS.iter().filter(|s| !s.nvidia_only || nvidia).count();
+        tracing::info!("PC renderer: {active} optimized native shader overrides enabled (CLANCY_GTX_OPT_SHADERS=0 disables)");
     }
 }
 
@@ -209,15 +290,46 @@ fn declared(code: &[u8]) -> Option<Vec<[u32; 4]>> {
     Some(all)
 }
 
-/// The newer code for program `hash`, of which a pack has `code`.
-pub(super) fn of(hash: u64, stage: Stage, code: &[u8]) -> Option<&'static [u8]> {
+/// Matches an entry in [`OPT_SHADERS`] when enabled, requiring bit-exact BLAKE3 `VSH5` binding bytes,
+/// no new DXR 1.1 requirement, and `declared(opt) ⊆ declared(pack)`.
+fn opt_match(shaders: &[OptShader], enabled: bool, is_nvidia: bool, hash: u64, stage: Stage, code: &[u8], bindings_bytes: &[u8]) -> Option<&'static [u8]> {
+    if !enabled || bindings_bytes.is_empty() {
+        return None;
+    }
+    let s = shaders.iter().find(|s| s.hash == hash && s.stage == stage && (!s.nvidia_only || is_nvidia))?;
+    let digest = blake3::hash(bindings_bytes).to_hex();
+    if &digest[..16] != s.expected_binds || (!traces(code) && traces(s.dxil)) {
+        return None;
+    }
+    let pack_decl = declared(code)?;
+    let opt_decl = declared(s.dxil)?;
+    opt_decl.iter().all(|b| pack_decl.binary_search(b).is_ok()).then_some(s.dxil)
+}
+
+/// The newer code for program `hash`, of which a pack has `code` and serialized `bindings_bytes`.
+pub(super) fn of(hash: u64, stage: Stage, code: &[u8], bindings_bytes: &[u8]) -> Option<&'static [u8]> {
     on(here(), hash, stage, code)
+        .or_else(|| opt_match(OPT_SHADERS, OPT_ENABLED.load(Relaxed), IS_NVIDIA.load(Relaxed), hash, stage, code, bindings_bytes))
 }
 
 /// Another name when other programs of ours run in the place of the pack's: what was compiled of those before is of no use, and the pack's file says
 /// nothing of it.
 pub(super) fn named() -> super::compiled::Name {
-    named_by(here())
+    let base = named_by(here());
+    let opt = OPT_ENABLED.load(Relaxed);
+    if !opt {
+        return base;
+    }
+    let nvidia = IS_NVIDIA.load(Relaxed);
+    named_opt(base, OPT_SHADERS, nvidia)
+}
+
+fn named_opt(base: super::compiled::Name, shaders: &[OptShader], nvidia: bool) -> super::compiled::Name {
+    use super::compiled::name;
+    shaders.iter().filter(|s| !s.nvidia_only || nvidia).fold(base, |of, s| {
+        let of = name(name(of, &s.hash.to_le_bytes()), &[s.stage as u8, u8::from(s.nvidia_only)]);
+        name(name(of, s.expected_binds.as_bytes()), blake3::hash(s.dxil).as_bytes())
+    })
 }
 
 type Program = (u64, &'static [&'static [u8]]);
@@ -275,9 +387,9 @@ mod tests {
                 assert!(form.starts_with(b"DXBC") && u32::from_le_bytes(form[24..28].try_into().unwrap()) as usize == form.len(), "{hash:016x}");
                 assert!(!declared(form).unwrap().is_empty());
                 // Each form for its own kind of pack, whatever else is in the code there.
-                assert_eq!(of(hash, Stage::Compute, form).unwrap().as_ptr(), forms[n].as_ptr(), "{hash:016x}");
+                assert_eq!(of(hash, Stage::Compute, form, &[]).unwrap().as_ptr(), forms[n].as_ptr(), "{hash:016x}");
             }
-            assert!(of(hash, Stage::Pixel, forms[0]).is_none());
+            assert!(of(hash, Stage::Pixel, forms[0], &[]).is_none());
         }
     }
 
@@ -292,7 +404,7 @@ mod tests {
             without[wants + 2] &= !0x10;
             assert!(!traces(&without) && declared(&without) == declared(forms[0]));
             // (With no ray it binds other things, which has the form for that kind of pack taken.)
-            assert!(of(*hash, Stage::Compute, &without).is_none() && of(*hash, Stage::Compute, forms[0]).is_some(), "{hash:016x}");
+            assert!(of(*hash, Stage::Compute, &without, &[]).is_none() && of(*hash, Stage::Compute, forms[0], &[]).is_some(), "{hash:016x}");
         }
     }
 
@@ -304,7 +416,7 @@ mod tests {
         }
         // One form, which binds something, and nobody gets it unless the card was said.
         let (hash, forms) = TILED_SHADOWS;
-        assert!(!declared(forms[0]).unwrap().is_empty() && of(hash, Stage::Compute, forms[0]).is_none());
+        assert!(!declared(forms[0]).unwrap().is_empty() && of(hash, Stage::Compute, forms[0], &[]).is_none());
         assert!(on([&TILED_SHADOWS].into_iter(), hash, Stage::Compute, forms[0]).is_some());
         assert_ne!(named_by(all(false, true).chain([&TILED_SHADOWS])), named_by(all(false, true)));
     }
@@ -320,7 +432,7 @@ mod tests {
             assert!(RENEWED.iter().all(|(hash, forms)| on(all(is_radv(vendor, wine), true), *hash, Stage::Compute, forms[0]).is_some()));
         }
         // Nobody has said which card it is (and none of these tests does): the pack's.
-        assert!(of(hash, Stage::Compute, forms[0]).is_none());
+        assert!(of(hash, Stage::Compute, forms[0], &[]).is_none());
         // Not where the pack's binds anything else, and not in another stage.
         assert!(on(all(true, true), hash, Stage::Compute, RENEWED[0].1[0]).is_none() && on(all(true, true), hash, Stage::Pixel, forms[0]).is_none());
     }
@@ -357,7 +469,7 @@ mod tests {
         assert_eq!(on(std::iter::once(&SUN_ON_NVIDIA), hash, Stage::Compute, forms[0]).map(<[u8]>::as_ptr), Some(forms[0].as_ptr()));
         assert!(on(all(true, false), hash, Stage::Compute, forms[0]).is_none());
         // Nobody has said which card it is (and none of these tests does): the pack's.
-        assert!(super::of(hash, Stage::Compute, forms[0]).is_none());
+        assert!(super::of(hash, Stage::Compute, forms[0], &[]).is_none());
     }
 
     #[test]
@@ -424,12 +536,67 @@ mod tests {
         let part = other.windows(4).position(|w| w == b"PSV0").unwrap() + 8;
         let list = part + 4 + u32::from_le_bytes(other[part..part + 4].try_into().unwrap()) as usize;
         other[list + 8 + 8] ^= 1;
-        assert!(of(hash, Stage::Compute, &other).is_none());
-        assert!(of(hash, Stage::Compute, b"no container").is_none());
-        assert!(of(hash ^ 1, Stage::Compute, forms[0]).is_none());
+        assert!(of(hash, Stage::Compute, &other, &[]).is_none());
+        assert!(of(hash, Stage::Compute, b"no container", &[]).is_none());
+        assert!(of(hash ^ 1, Stage::Compute, forms[0], &[]).is_none());
         for n in 0..forms[0].len().min(4096) {
             let _ = declared(&forms[0][..n]);
         }
+    }
+
+    #[test]
+    fn opt_shaders_are_valid_non_rt_dxbc() {
+        assert_eq!(OPT_SHADERS.len(), 43);
+        let fast_gi_hashes: Vec<u64> = GTX_FAST_GI.iter().map(|(h, _)| *h).collect();
+        for s in OPT_SHADERS {
+            assert!(
+                s.dxil.starts_with(b"DXBC") && u32::from_le_bytes(s.dxil[24..28].try_into().unwrap()) as usize == s.dxil.len(),
+                "{:016x} {:?}",
+                s.hash,
+                s.stage
+            );
+            assert!(!traces(s.dxil), "{:016x} must be non-RT", s.hash);
+            assert!(!declared(s.dxil).unwrap().is_empty(), "{:016x} empty PSV0", s.hash);
+            assert!(!fast_gi_hashes.contains(&s.hash), "{:016x} overlaps GTX_FAST_GI", s.hash);
+            assert_eq!(s.expected_binds.len(), 16);
+        }
+        assert_ne!(named_opt(super::super::compiled::NAMELESS, OPT_SHADERS, true), named_opt(super::super::compiled::NAMELESS, OPT_SHADERS, false));
+    }
+
+    #[test]
+    fn opt_shaders_match_real_pack_and_compile_on_gpu() {
+        let Some(path) = std::env::var_os("CLANCY_TEST_PACK") else { return };
+        let Some(gpu) = super::super::testgpu::Gpu::get() else { return };
+        let pack = super::super::pack::Pack::open(std::path::Path::new(&path)).expect("open render.pack");
+        let mut compute_compiled = 0usize;
+        for s in OPT_SHADERS {
+            let entry = pack.programs_entry_for_test(s.hash, s.stage).expect("program in render.pack");
+            let matched = opt_match(OPT_SHADERS, true, true, s.hash, s.stage, entry.0, entry.1)
+                .unwrap_or_else(|| panic!("OPT_SHADER {:016x} {:?} failed match against render.pack", s.hash, s.stage));
+            assert_eq!(matched.as_ptr(), s.dxil.as_ptr());
+            if s.stage == Stage::Compute {
+                let prog = pack.program(s.hash, s.stage).expect("compute program");
+                let sig = super::super::rootsig::build(&[(Stage::Compute, &prog.bindings)], false).expect("rootsig");
+                let rs: windows::Win32::Graphics::Direct3D12::ID3D12RootSignature =
+                    unsafe { gpu.device.CreateRootSignature(0, &sig.bytes) }.expect("CreateRootSignature");
+                let mut desc = windows::Win32::Graphics::Direct3D12::D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    pRootSignature: std::mem::ManuallyDrop::new(Some(rs)),
+                    CS: windows::Win32::Graphics::Direct3D12::D3D12_SHADER_BYTECODE {
+                        pShaderBytecode: matched.as_ptr().cast(),
+                        BytecodeLength: matched.len(),
+                    },
+                    ..Default::default()
+                };
+                let pso = unsafe {
+                    gpu.device.CreateComputePipelineState::<windows::Win32::Graphics::Direct3D12::ID3D12PipelineState>(&desc)
+                };
+                unsafe { std::mem::ManuallyDrop::drop(&mut desc.pRootSignature) };
+                pso.unwrap_or_else(|e| panic!("CreateComputePipelineState failed for {:016x}: {e}", s.hash));
+                compute_compiled += 1;
+            }
+        }
+        println!("Verified all {} OPT_SHADERS against live render.pack; compiled {compute_compiled} compute PSOs on GPU with 0 errors", OPT_SHADERS.len());
+        assert!(gpu.complaints().is_empty(), "D3D12 debug complaints: {:?}", gpu.complaints());
     }
 
     /// The pack of this PC has every one of them in a form there is a newer one for.

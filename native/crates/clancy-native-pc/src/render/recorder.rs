@@ -571,6 +571,12 @@ struct Table {
 }
 
 impl Table {
+    /// Whether this cached table still matches the active layout and ready address.
+    #[inline]
+    fn current(&self, layout: usize, ready: u64) -> bool {
+        !self.dirty && self.stamp != 0 && self.layout == layout && self.ready == ready
+    }
+
     /// There is no table here. (Its memory stays for the next one: layouts with a table and without one take turns all the time.)
     fn none(&mut self) {
         self.cells.clear();
@@ -580,14 +586,17 @@ impl Table {
 }
 
 /// What one kind of root arguments is set to in the list.
+/// What one kind of root arguments is set to in the list. Hot signature/mask/block keys
+/// sit together in the first 64-byte cache line ahead of the parameter arrays.
+#[repr(C, align(64))]
 struct Set {
     signature: usize,
-    system: bool,
-    values: [u64; 64],
     /// Parameters of `values` that were set for this signature.
     valid: u64,
     /// The root constants: at which parameter and how many ([`NONE`]: none yet), and the words. (A stage has one block of them, and there are two at most.)
     blocks: [(u32, u32); 2],
+    system: bool,
+    values: [u64; 64],
     words: [[u32; 64]; 2],
 }
 
@@ -1940,7 +1949,7 @@ impl Recorder {
         let ready: u64 = ctx!(self, pipe.values().0 + 8 * i);
         let r = self.shared();
         let t = &mut self.tables[n][i];
-        if !t.dirty && t.stamp != 0 && t.layout == layout.address() && t.ready == ready {
+        if t.current(layout.address(), ready) {
             return;
         }
         (t.dirty, t.layout, t.ready) = (false, layout.address(), ready);

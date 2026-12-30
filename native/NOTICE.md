@@ -833,3 +833,6 @@ switches are those of today).
 
 `pack/crates/clancy-native-shader/src/emit/bitcode/opt/more.rs` (`views_of_the_first_lane`: a place of 16 bits cut to them behind the first lane's read, with its test) and `SHORT_PLACES` of `pack/crates/clancy-native-pack/src/lib.rs`:
 - From Mandy by OreoFR (GPL-3.0-or-later; `14e0547b8`).
+
+`crates/clancy-native-pc/src/render/{residency.rs,governor.rs}`, `engine/hand_over.rs`, `system/streamed.rs` (`page_runs` coalescing), `render/recorder.rs` (`Set` cache-line packing and `Table::current`), and the 43 precompiled non-RT optimized shader overrides under `crates/clancy-native-pc/shaders/programs/opt/` (loaded via `render/renewed.rs` and `render/pack.rs`):
+- Adapted from **Tequila** v1.0.0 (`github.com/recompdev/tequila`, GPL-3.0-or-later) and **LarpSandwich Native** by **MochaMishu** (`git.gtahub.st/MochaMishu/LarpSandwich_Native`, GPL-3.0-or-later). VRAM tier thresholds for 4 GB / 6 GB GPUs and the NVIDIA Turing `Submission::let_go()` Release deadlock guard are original to **Clancy for GTX**.

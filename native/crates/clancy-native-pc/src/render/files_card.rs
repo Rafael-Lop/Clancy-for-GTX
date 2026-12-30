@@ -1080,6 +1080,9 @@ impl Card {
                 let of_the_card = || make(D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() });
                 let heap = super::card::again(of_the_card, || drop(without_empty(&mut *heaps))).map_err(err("a heap for textures"))?;
                 self.left.fetch_sub(size as i64, Relaxed);
+                if let Some(heap) = &heap {
+                    super::probe::heap(&self.device, "of textures", heap);
+                }
                 heap
             }
         };
@@ -1356,7 +1359,7 @@ impl Card {
         // SAFETY: a plain query into our own structure.
         unsafe { self.adapter.as_ref()?.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.ok()?;
         let (room, used) = (limit::of(info.Budget), info.CurrentUsage);
-        self.short.store(used + short_margin() > room, Relaxed);
+        self.short.store(used + short_margin() > room || super::card::governor::tight(), Relaxed);
         lock(&self.fullness).look([used, room]);
         self.left.store(limit::left_for_files([used, room]), Relaxed);
         Some((room, used))

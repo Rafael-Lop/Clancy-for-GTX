@@ -2,11 +2,11 @@
 
 **[Português (PT-BR)](#português-pt-br) | [English](#english)**
 
-Fork focado em desempenho do [Clancy (`ka1qux/clancy-larp`)](https://github.com/ka1qux/clancy-larp) (versão **`v3.1.13`**, base upstream `v3.1.13`) com suporte em 1 clique, **Enhanced Barriers exatas na Turing**, **VRS Tier 2 Adaptativo (`2+ MRT` de cor + profundidade, `4x4` no céu e Motion Vectors excluídos; ativo em 4 GB e 6 GB)**, **`estimate.hlsl` em checkerboard 50% (`32x18` células)**, **fix do brilho azulado/LED em interiores sem DXR (Issue #1)**, **fix de quadrados/arrasto atrás de carros no FSR FG 2x**, **evicção por uso (`files_heat.rs`) + despejo imediato (`files_card.rs`)**, **20+ novas proteções contra crash**, **fix de boot sem ReBAR (`carry.rs`)**, **proteção de nitidez para objetos próximos**, **teto de PSO otimizado (`3584`/`4096`)**, **fix do stutter de 5 s (`NtGetNextThread`)**, **Async Compute Turing sem polling de 1 kHz**, **`CLANCY_FAST_SIM=1`** e **3 shaders GI rápidos sem Ray Tracing** para placas **NVIDIA GeForce GTX série 16 (4 GB e 6 GB)** — mantendo placas de 8 GB+ no comportamento original do projeto.
+Fork focado em desempenho do [Clancy (`ka1qux/clancy-larp`)](https://github.com/ka1qux/clancy-larp) (versão **`v3.1.14`**, base upstream `v3.1.14`) com suporte em 1 clique, **renovação automática de filas D3D12 (com guard NVIDIA Turing contra deadlock no `Release`)**, **governador de VRAM em tempo real via D3DKMT**, **43 shaders nativos otimizados (zero rebuild de `render.pack`)**, **early graphics handoff (`hand_over.rs`)**, **coalescing de páginas no pool de streaming**, **cache-line packing no gravador**, **Enhanced Barriers exatas na Turing**, **VRS Tier 2 Adaptativo**, **fix do brilho azulado/LED em interiores sem DXR (Issue #1)**, **fix de quadrados atrás de carros no FSR FG 2x**, **Async Compute Turing**, **`CLANCY_FAST_SIM=1`** e **3 shaders GI rápidos sem Ray Tracing** para placas **NVIDIA GeForce GTX série 16 (4 GB e 6 GB)** — mantendo placas de 8 GB+ no comportamento original do projeto.
 
 > **Aviso legal / Disclaimer:** Nenhum arquivo, código ou asset do jogo está incluído neste repositório nem nos releases. Você precisa fornecer a sua própria cópia do jogo de Xbox Series (a pasta que contém `game_scarlett_master.exe`). / *No game files, code, or assets are included in this repository or its releases. You must supply your own copy of the Xbox Series title.*
 
-> **Créditos e Licença (GPL-3.0-or-later):** Baseado em [ka1qux/clancy-larp](https://github.com/ka1qux/clancy-larp) (`v3.1.13`), no motor Clancy Native (`Darner` e colaboradores) e em melhorias de VRAM/estabilidade/qualidade portadas de [RecompDev/Tequila](https://github.com/RecompDev/Tequila) (PRs `#209`, `#339`, `#347`, `#352`, `#359`, `#370` e `ef01cace`). Todos os avisos e licenças originais estão preservados em [LICENSE](LICENSE), [NOTICE](NOTICE) e [native/NOTICE.md](native/NOTICE.md).
+> **Créditos e Licença (GPL-3.0-or-later):** Baseado em [ka1qux/clancy-larp](https://github.com/ka1qux/clancy-larp) (`v3.1.14`), no motor Clancy Native (`Darner` e colaboradores), em melhorias portadas de [recompdev/tequila](https://github.com/recompdev/tequila) (`v1.0.0` e PRs `#209`, `#339`, `#347`, `#352`, `#359`, `#370`, `ef01cace`) e do **LarpSandwich Native** (MochaMishu). Todos os avisos e licenças originais estão preservados em [LICENSE](LICENSE), [NOTICE](NOTICE) e [native/NOTICE.md](native/NOTICE.md).
 
 ---
 
@@ -18,7 +18,25 @@ O Clancy original bloqueia artificialmente todas as placas GeForce GTX no launch
 
 O **Clancy for GTX** desbloqueia as GTX Turing direto no launcher, oferece 4 presets de 1 clique (**GTX 4 GB 720p**, **GTX 4 GB 936p Qualidade**, **GTX 4 GB 1080p** e **GTX 6 GB 1080p**) e aplica otimizações inéditas de VRAM, CPU e GPU na `clancy_native.dll` sem exigir recompilação do `render.pack`.
 
-### Novidades da versão `v3.1.13` (otimizações Turing + merge upstream `3.1.10 -> 3.1.13`)
+### Novidades da versão `v3.1.14` (upstream `3.1.14` + shaders otimizados + governador D3DKMT + CPU/GPU)
+
+1. **Merge completo do Clancy upstream `v3.1.14` (`render/renew.rs`, `render/probe.rs`, `render/submit.rs`, `render/crawl.rs`, `system/ending.rs`):**
+   - **Renovação automática das filas D3D12** quando o Windows move scratch memory para fora de uma GPU cheia (`CLANCY_NATIVE_RENDER_RENEW=0` desativa), evitando quedas permanentes de FPS até reiniciar o jogo.
+   - **Proteção contra deadlock no driver NVIDIA Turing (`render/submit.rs`):** `Submission::let_go()` adia a destruição de filas antigas (`ID3D12CommandQueue::Release`) enquanto qualquer fila aguarda uma fence pendente, evitando travamentos cruzados encontrados em teste real na GTX 1650 SUPER.
+   - **Invalidação de notas antigas em `crawl.rs`** (evita modo cópia desnecessário herdado de versões antigas) e espera de 4 s em `system/ending.rs` para atribuir corretamente timeouts de GPU perdida.
+2. **43 shaders nativos otimizados (zero rebuild de `render.pack`, `-189 KB` de DXIL):**
+   - Portados de **Tequila v1.0.0** (15 Mesh + 20 Pixel/Quad + 8 Compute, incluindo `2f03a2df10503cef` e `9146291b38ea9ce1`), ativados somente quando os bytes `VSH5` de binding batem bit a bit via BLAKE3 e o `PSV0` é subconjunto seguro do pack (`CLANCY_GTX_OPT_SHADERS=0` desativa).
+   - Na primeira abertura, apenas os pipelines afetados são atualizados automaticamente em segundos — seu `render.pack` não é reconstruído.
+3. **Governador de VRAM em tempo real via D3DKMT (`render/residency.rs`, `render/governor.rs`):**
+   - Consulta contadores reais WDDM 3.1 (`D3DKMTQueryStatistics`, a cada 50 ms) para detectar memória local residente vs. despejada pelo Windows e acionar limpeza/compactação de texturas em `files_card.rs` e liberação antecipada de heaps ociosos em `card.rs` antes de estourar a GDDR6.
+   - Limites calibrados por faixa de VRAM: **4 GB** (`reserve=320 MiB`, `tight_demoted=16 MiB`, `urgent=192 MiB`), **6 GB** (`reserve=512 MiB`, `tight_demoted=12 MiB`, `urgent=320 MiB`) e **8 GB+** (padrão upstream). Desativável com `CLANCY_MEMORY_GOVERNOR=0`.
+   - Telemetria integrada ao `[GTX-DIAG]` (`wddm=res/dem(T/U)`).
+4. **Otimizações cirúrgicas de CPU e GPU (`engine/hand_over.rs`, `system/streamed.rs`, `render/recorder.rs`):**
+   - **Entrega antecipada de listas gráficas (`engine/hand_over.rs`):** publica lotes de 8 ou mais listas prontas antes de esperar o próximo job de gravação, reduzindo ociosidade da GPU (`CLANCY_PC_HAND_OVER=0` desativa).
+   - **Coalescing de páginas no pool de streaming (`system/streamed.rs`):** agrupa intervalos contíguos antes de chamar `VirtualFree(MEM_DECOMMIT)`, cortando chamadas ao kernel do Windows (`CLANCY_PC_STREAM_SMOOTH=0` desativa).
+   - **Empacotamento de cache-line no gravador (`render/recorder.rs`):** alinha `struct Set` em 64 bytes com chaves quentes (`signature`, `valid`, `blocks`, `system`) juntas na primeira linha de cache e adiciona `Table::current()`.
+
+### Tudo da `v3.1.13` preservado (otimizações Turing + merge upstream `3.1.10 -> 3.1.13`)
 
 1. **Merge completo do Clancy upstream `v3.1.10` a `v3.1.13` (zero rebuild de `render.pack` na NVIDIA):**
    - **Evicção de texturas por uso (`render/files_heat.rs`):** prioriza manter em VRAM as texturas mais lidas e despeja primeiro as frias.
@@ -102,19 +120,24 @@ O **Clancy for GTX** desbloqueia as GTX Turing direto no launcher, oferece 4 pre
 ### Como instalar e jogar
 
 #### Opção A: Instalação limpa do zero (ideal para enviar a amigos)
-1. Baixe **`Clancy-3.1.13.zip`** em [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest) e extraia em uma pasta limpa no SSD (ex.: `C:\Jogos\Clancy-GTX`).
+1. Baixe **`Clancy-3.1.14.zip`** em [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest) e extraia em uma pasta limpa no SSD (ex.: `C:\Jogos\Clancy-GTX`).
 2. **Obrigatório em placas NVIDIA (uma única vez):** clique com o botão direito em **`nvidia-shader-heap.cmd`** > **Executar como administrador**. Isso aumenta o heap de shaders do driver para 2048 MB e evita crashes `Device Lost (0x887A0005)`.
 3. Abra **`Clancy Launcher.exe`**. Na primeira abertura, clique em **Sim** para baixar e verificar o **DirectX 12 Agility SDK** (Microsoft) e o **AMD FSR** (opcional: **Intel XeSS** para XeSS Frame Generation).
 4. Em **Início**, selecione a pasta do seu jogo (`game_scarlett_master.exe`), escolha seu preset em **Gráficos** (**Aplicar GTX 4 GB (720p)**, **Aplicar GTX 4 GB (936p)**, **Aplicar GTX 4 GB (1080p)** ou **Aplicar GTX 6 GB (1080p)**) e aperte **JOGAR**.
    - A primeira execução prepara o `render.pack` e compila os shaders uma única vez (10 a 30 minutos). Depois disso, o jogo abre em segundos.
 
 #### Opção B: Atualizar quem já tem Clancy `3.1.x` (mantém shaders e saves)
-1. Baixe **`Clancy-for-GTX-3.1.13-Patch.zip`** em [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest).
+1. Baixe **`Clancy-for-GTX-3.1.14-Patch.zip`** em [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest).
 2. Extraia por cima da sua pasta atual do Clancy (atualiza `Clancy Launcher.exe`, `bin\native\clancy_native.dll`, `nvidia-shader-heap.cmd` e `VERSION`).
 3. **Se ainda não fez:** clique com o botão direito em **`nvidia-shader-heap.cmd`** > **Executar como administrador** (uma única vez).
 4. Abra **`Clancy Launcher.exe`**, aplique o preset desejado em **Gráficos** e clique em **JOGAR** — seu `render.pack`, pipelines compilados e saves são preservados!
 
-### Variáveis avançadas (Clancy for GTX `v3.1.13`)
+### Variáveis avançadas (Clancy for GTX `v3.1.14`)
+- `CLANCY_NATIVE_RENDER_RENEW=0` — desativa a renovação automática de filas D3D12 quando há scratch memory fora da VRAM.
+- `CLANCY_GTX_OPT_SHADERS=0` — desativa os 43 shaders nativos otimizados (zero rebuild de `render.pack`).
+- `CLANCY_MEMORY_GOVERNOR=0` — desativa as consultas WDDM 3.1 (`D3DKMTQueryStatistics`) e mantém apenas a pressão DXGI.
+- `CLANCY_PC_HAND_OVER=0` — restaura o limite original de 32 listas gráficas antes de espera de gravação.
+- `CLANCY_PC_STREAM_SMOOTH=0` — desativa o agrupamento de intervalos contíguos no `MEM_DECOMMIT` do pool de streaming.
 - `CLANCY_GTX_EXACT_BARRIERS=0` — restaura barriers `SYNC_ALL / ACCESS_COMMON` no `Layout::Home` (exatas ativas por padrão).
 - `CLANCY_FSR_SHADOW_HACK=1` — reativa o override vertical de sombra de carro no `earlier_depth.hlsl` (desligado por padrão para evitar quadrados atrás de carros no FSR FG 2x).
 - `CLANCY_PSO_LIMIT=3584` — define manualmente o limite de PSOs ao vivo (`512..=32768`; padrão `3584` em 4 GB / `4096` em 6 GB).
@@ -142,7 +165,25 @@ Upstream Clancy blocks all GeForce GTX GPUs in the launcher and tunes its native
 
 **Clancy for GTX** unlocks Turing GTX GPUs in the launcher, provides 4 one-click presets (**GTX 4 GB 720p**, **GTX 4 GB 936p Quality**, **GTX 4 GB 1080p**, and **GTX 6 GB 1080p**), and delivers original GPU, CPU, and VRAM optimizations in `clancy_native.dll` with zero `render.pack` rebuilds — while keeping 8 GB+ cards on untouched upstream behavior.
 
-### What is new in `v3.1.13` (Turing optimizations + upstream `3.1.10 -> 3.1.13`)
+### What is new in `v3.1.14` (upstream `3.1.14` + 43 optimized shaders + D3DKMT governor + CPU/GPU)
+
+1. **Full merge of upstream Clancy `v3.1.14` (`render/renew.rs`, `render/probe.rs`, `render/submit.rs`, `render/crawl.rs`, `system/ending.rs`):**
+   - **Automatic D3D12 command queue renewal** when Windows moves driver scratch memory off a full card (`CLANCY_NATIVE_RENDER_RENEW=0` disables), preventing persistent FPS collapse until restart.
+   - **NVIDIA Turing queue-release deadlock guard (`render/submit.rs`):** `Submission::let_go()` defers `ID3D12CommandQueue::Release` while any queue holds an unsatisfied fence wait, fixing a cross-queue driver deadlock reproduced on GTX 1650 SUPER.
+   - **Old crawl-note invalidation (`crawl.rs`)** and 4 s wait window in `system/ending.rs` for late GPU-removed detection.
+2. **43 bit-exact optimized native shaders (zero `render.pack` rebuild, `-189 KB` DXIL):**
+   - Ported from **Tequila v1.0.0** (15 Mesh + 20 Pixel/Quad + 8 Compute, including `2f03a2df10503cef` and `9146291b38ea9ce1`), gated by exact BLAKE3 `VSH5` binding match and `PSV0` subset check (`CLANCY_GTX_OPT_SHADERS=0` disables).
+   - On first launch, only affected pipelines update briefly in the shader cache without rebuilding `render.pack`.
+3. **Real-time D3DKMT WDDM VRAM Governor (`render/residency.rs`, `render/governor.rs`):**
+   - Polls WDDM 3.1 local residency counters (`D3DKMTQueryStatistics`, 50 ms interval) to trigger texture eviction/compaction in `files_card.rs` and early idle heap release in `card.rs` before VRAM spills over PCIe.
+   - Tier-tuned thresholds: **4 GB** (`reserve=320 MiB`, `tight_demoted=16 MiB`, `urgent=192 MiB`), **6 GB** (`reserve=512 MiB`, `tight_demoted=12 MiB`, `urgent=320 MiB`), and **8 GB+** (upstream defaults). Override with `CLANCY_MEMORY_GOVERNOR=0`.
+   - Logged in `[GTX-DIAG]` as `wddm=res/dem(T/U)`.
+4. **Targeted CPU/GPU stutter & recording optimizations (`engine/hand_over.rs`, `system/streamed.rs`, `render/recorder.rs`):**
+   - **Early graphics batch handoff (`engine/hand_over.rs`):** publishes 8+ finished graphics lists before waiting on an unfinished recording job (`CLANCY_PC_HAND_OVER=0` disables).
+   - **Coalesced stream-pool decommits (`system/streamed.rs`):** merges contiguous `(page, pages)` spans into fewer `VirtualFree(MEM_DECOMMIT)` calls (`CLANCY_PC_STREAM_SMOOTH=0` disables).
+   - **Recorder `Set` cache-line packing (`render/recorder.rs`):** aligns `struct Set` to 64 bytes with hot fields (`signature`, `valid`, `blocks`, `system`) up front and adds `Table::current()`.
+
+### Everything from `v3.1.13` preserved (Turing optimizations + upstream `3.1.10 -> 3.1.13`)
 
 1. **Full merge of upstream Clancy `v3.1.10` through `v3.1.13` (zero NVIDIA `render.pack` rebuild):**
    - **Heat-based texture eviction (`render/files_heat.rs`):** keeps the most-read textures resident and evicts cold ones first.
@@ -193,12 +234,12 @@ Upstream Clancy blocks all GeForce GTX GPUs in the launcher and tunes its native
 ### Install and play
 
 #### Option A: Fresh install
-1. Download **`Clancy-3.1.13.zip`** from [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest) and extract to a clean SSD folder (e.g. `C:\Games\Clancy-GTX`).
+1. Download **`Clancy-3.1.14.zip`** from [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest) and extract to a clean SSD folder (e.g. `C:\Games\Clancy-GTX`).
 2. **NVIDIA required step (once):** Right-click **`nvidia-shader-heap.cmd`** > **Run as administrator** (raises the driver shader heap to 2048 MB and prevents `Device Lost 0x887A0005`).
 3. Open **`Clancy Launcher.exe`**, allow DirectX 12 Agility SDK + AMD FSR (+ optional Intel XeSS) download, select your game folder (`game_scarlett_master.exe`), choose your preset in **Graphics**, and press **PLAY**.
 
 #### Option B: Upgrade an existing Clancy `3.1.x` install (keeps shaders and saves)
-1. Download **`Clancy-for-GTX-3.1.13-Patch.zip`** from [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest).
+1. Download **`Clancy-for-GTX-3.1.14-Patch.zip`** from [Releases](https://github.com/Rafael-Lop/Clancy-for-GTX/releases/latest).
 2. Extract directly over your Clancy folder, run **`nvidia-shader-heap.cmd`** as Administrator once if you haven't yet, and click **PLAY** — your `render.pack`, compiled pipelines, and saves are preserved.
 
 ### Building from source

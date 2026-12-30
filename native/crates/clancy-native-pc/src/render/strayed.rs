@@ -37,6 +37,7 @@ pub(super) fn begin(card: LUID) {
 
 fn watch(luid: LUID) {
     let (mut counter, mut state) = (None, State::default());
+    let mut renewal = super::renew::Watch::default();
     loop {
         std::thread::sleep(EVERY);
         // (By now there is a card.)
@@ -58,6 +59,9 @@ fn watch(luid: LUID) {
             &mut state,
         );
         BYTES.store(seen, Relaxed);
+        if let Some(memory) = card::memory_by_windows() {
+            renewal.look(seen, memory);
+        }
     }
 }
 

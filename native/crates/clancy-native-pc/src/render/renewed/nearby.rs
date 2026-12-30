@@ -430,7 +430,7 @@ fn gtx_fast_gi_matches_psv0_and_non_diffuse_outputs() {
     assert_eq!(super::declared(forms[1]), super::declared(&full_plain), "non-tabled PSV0 mismatch");
     assert!(super::on(super::GTX_FAST_GI.iter(), hash, super::super::desc::Stage::Compute, &full_tabled).is_some());
     assert!(super::on(super::GTX_FAST_GI.iter(), hash, super::super::desc::Stage::Compute, &full_plain).is_some());
-    assert!(super::of(hash, super::super::desc::Stage::Compute, &full_tabled).is_none());
+    assert!(super::of(hash, super::super::desc::Stage::Compute, &full_tabled, &[]).is_none());
 
     let Some(gpu) = Gpu::get() else { return };
     // Verify outputs across opaque, specular, translucent, and half-res pixels.

@@ -1,7 +1,11 @@
-Clancy for GTX v3.1.13 - como instalar e jogar
+Clancy for GTX v3.1.14 - como instalar e jogar
 ==============================================
 
-Fork otimizado do Clancy (ka1qux/clancy-larp, base 3.1.13) com suporte em 1 clique,
+Fork otimizado do Clancy (ka1qux/clancy-larp, base 3.1.14) com suporte em 1 clique,
+renovação automática de filas D3D12 (com guard NVIDIA Turing contra deadlock no
+Release), governador de VRAM em tempo real via D3DKMT, 43 shaders nativos
+otimizados (zero rebuild de render.pack), entrega antecipada de listas gráficas
+(hand_over.rs), coalescing no pool de streaming, cache-line packing no gravador,
 Enhanced Barriers exatas na Turing, VRS Tier 2 Adaptativo (2+ MRT de cor +
 profundidade, céu 4x4 e Motion Vectors excluídos; ativo em 4 GB e 6 GB),
 estimate.hlsl em checkerboard 50% (32x18 células), fix do brilho azulado/LED em

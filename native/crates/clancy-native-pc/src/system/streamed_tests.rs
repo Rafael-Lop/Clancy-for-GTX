@@ -39,8 +39,19 @@ impl Asks {
         unsafe { List::new(self.0.as_mut_ptr().cast()) }
     }
     fn at(&self, chunk: usize) -> usize {
-        self.0[3 + 3 * chunk] as usize
+        let at = self.0[3 + 3 * chunk] as usize;
+        at
     }
+}
+
+#[test]
+fn contiguous_evicted_page_runs_coalesce_while_gaps_stay_separate() {
+    let mut input = [(4u32, 2u32), (1, 1), (0, 1), (2, 2), (8, 3)];
+    let joined: Vec<(u32, u32)> = page_runs(&mut input, true).collect();
+    assert_eq!(joined, vec![(0, 6), (8, 3)]);
+    let mut raw = [(4u32, 2u32), (1, 1), (0, 1), (2, 2), (8, 3)];
+    let separate: Vec<(u32, u32)> = page_runs(&mut raw, false).collect();
+    assert_eq!(separate, vec![(4, 2), (1, 1), (0, 1), (2, 2), (8, 3)]);
 }
 
 fn used(pool: &Pool) -> usize {

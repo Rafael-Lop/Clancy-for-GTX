@@ -1212,8 +1212,11 @@ impl State {
                     let (fb_all, _) = r.views.files.memory_beside();
                     let auto_tex = crate::engine::texture_relief::line().unwrap_or_else(|| "off/0".into());
                     let vrs_label = super::vrs::mode().label();
+                    let wddm = super::card::governor::diag().map_or_else(String::new, |(res, dem, t, u)| {
+                        format!(" | wddm={res}/{dem}({}{})", if t { "T" } else { "-" }, if u { "U" } else { "-" })
+                    });
                     tracing::info!(
-                        "PC renderer: [GTX-DIAG] tier={tier:?} vram={}/{}MiB moved={moved}MiB shared={}MiB | behind={behind}MiB left_files={left_files:+}MiB relief={} short={} vrs={vrs_label} | space={sp_live}/{sp_heaps}MiB(empty={sp_empty},half={sp_half},mirror={},compact={sp_compact}MiB) | tex={tex_mib}MiB(demoted={tex_demoted}MiB,reclaimed={tex_reclaimed}MiB) | files_card={}MiB(free={}MiB) files_beside={}MiB | auto_tex={auto_tex}",
+                        "PC renderer: [GTX-DIAG] tier={tier:?} vram={}/{}MiB moved={moved}MiB shared={}MiB{wddm} | behind={behind}MiB left_files={left_files:+}MiB relief={} short={} vrs={vrs_label} | space={sp_live}/{sp_heaps}MiB(empty={sp_empty},half={sp_half},mirror={},compact={sp_compact}MiB) | tex={tex_mib}MiB(demoted={tex_demoted}MiB,reclaimed={tex_reclaimed}MiB) | files_card={}MiB(free={}MiB) files_beside={}MiB | auto_tex={auto_tex}",
                         used >> 20,
                         room >> 20,
                         shared >> 20,

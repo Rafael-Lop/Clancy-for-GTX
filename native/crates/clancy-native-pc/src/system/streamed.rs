@@ -319,6 +319,8 @@ struct Pool {
     /// Whether something is being read into these bytes.
     awaited: fn(usize, usize) -> bool,
     refused_in_a_row: u32,
+    smooth: bool,
+    pending_empty: Vec<(u32, u32)>,
     counts: Counts,
 }
 
@@ -346,6 +348,8 @@ impl Pool {
             figures,
             awaited,
             refused_in_a_row: 0,
+            smooth: !std::env::var("CLANCY_PC_STREAM_SMOOTH").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")),
+            pending_empty: Vec::new(),
             counts: Counts::default(),
         }
     }
@@ -407,9 +411,21 @@ impl Pool {
     }
 
     fn rest(&mut self, page: u32, order: usize, pages: u32) {
-        let at = self.at;
-        self.kept.give(page, pages, |page, pages| memory::empty(at + page as usize * PAGE, pages as usize * PAGE));
+        self.kept.give(page, pages, |p, n| self.pending_empty.push((p, n)));
         self.free.give(page, order);
+    }
+
+    fn flush_empty(&mut self, mut empty: impl FnMut(usize, usize)) {
+        if self.pending_empty.is_empty() {
+            return;
+        }
+        let at = self.at;
+        let mut batch = std::mem::take(&mut self.pending_empty);
+        for (page, pages) in page_runs(&mut batch, self.smooth) {
+            empty(at + page as usize * PAGE, pages as usize * PAGE);
+        }
+        self.pending_empty = batch;
+        self.pending_empty.clear();
     }
 
     /// Those into which nothing is read any more.
@@ -424,6 +440,7 @@ impl Pool {
                 self.rest(page, order, pages);
             }
         }
+        self.flush_empty(memory::empty);
     }
 
     fn block(&mut self, bytes: u64, side: Side) -> Option<usize> {
@@ -547,8 +564,27 @@ impl Pool {
                 self.back(list.address(i) + stays as usize * SLOT, slots - stays);
             }
         }
+        self.flush_empty(memory::empty);
         self.counts.back += 1;
     }
+}
+
+/// Coalesces contiguous `(page, pages)` spans so decommits issue one Windows call per run.
+fn page_runs(batch: &mut [(u32, u32)], join: bool) -> impl Iterator<Item = (u32, u32)> + '_ {
+    let join = join && batch.windows(2).any(|pair| pair[0].0 + pair[0].1 >= pair[1].0);
+    if join {
+        batch.sort_unstable_by_key(|&(page, _)| page);
+    }
+    let mut runs = batch.iter().copied().peekable();
+    std::iter::from_fn(move || {
+        let (page, mut pages) = runs.next()?;
+        if join {
+            while let Some((_, n)) = runs.next_if(|&(next, _)| next == page + pages) {
+                pages += n;
+            }
+        }
+        Some((page, pages))
+    })
 }
 
 /// The engine and the pool do not agree. What it is about stays in use.
