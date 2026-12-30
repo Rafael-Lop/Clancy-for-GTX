@@ -292,7 +292,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         }
     }
 
-    // Keep PSV0 declarations 100% identical to the pack's shader without executing dead diffuse/SSS loads.
+    // Keep PSV0 declarations 100% identical to the pack's shader without executing dead diffuse/SSS/specular probe loads.
     float4 diffZero = 0.0f;
     if (ud[1].z == 0x7f7f7f7fu)
     {
@@ -302,6 +302,8 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             + hfTexA.SampleLevel(s0, float2(0.0f, 0.0f), 0.0f).x
             + hfTexB.SampleLevel(s0, float2(0.0f, 0.0f), 0.0f).x
             + skyMapTex.SampleLevel(s1, float2(0.0f, 0.0f), 0.0f).x
+            + probeAtlasTex.SampleLevel(s0, float2(0.0f, 0.0f), 0.0f).x
+            + load_gbufSpecNormTex().Load(int3(0, 0, 0)).x
 #ifdef CLANCY_PACK_TABLES
             + unusedBitmaskBuf[0].x
 #endif
@@ -563,109 +565,21 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     uint  metaWord = select(noProbeFound, 128u, 0u) | ((uint)(7.0f * bentDotN) << 4u) | (uint)(15.0f * ageVal);
     uavTab1_352[pix] = float4(asfloat(metaWord), 0.0f, 0.0f, 0.0f);
 
+    // When DXR 1.1 is off, `probeAtlasTex` contains unoccluded daytime sky (causes LED-like glow on cloth/blankets/hair/hoodies).
     uint giFlags = giFlagsTex.Load(int3(pix, 0)).y;
-    const bool doSpec1   = (giFlags & 4u) != 0u;
     const bool doSpec2   = ((giFlags >> 3u) & 1u) != 0u;
     const bool isEvenPix = ((pixX | pixY) & 1u) == 0u;
 
-    if (!doSpec1)
+    uavTab1_384[pix] = 0.0f;
+    if (doSpec2)
     {
-        uavTab1_384[pix] = 0.0f;
+        uavTab1_416[pix] = 0.0f;
     }
 
     uint3 selProbeRaw = 0u;
-    if (doSpec1 | doSpec2 | isEvenPix)
+    if (isEvenPix)
     {
         selProbeRaw = probeBuf.Load3(raw_off(probeBase, asuint(selectedProbe) * 12u));
-    }
-
-    if (doSpec1 | doSpec2)
-    {
-        float2 invAtlasSize = asfloat(giBuf.Load2(giBias + 1812u));
-        float  mipScale     = asfloat(cbMain_d(16).y);
-        float3 pN           = decode_norm8x3(selProbeRaw.z);
-
-        float s        = select(pN.z >= 0.0f, 1.0f, -1.0f);
-        float invDenom = 1.0f / (pN.z + s);
-        float a        = pN.y * invDenom;
-        float b        = pN.x * invDenom;
-        float ab       = a * pN.x;
-        float3 basisX  = float3(mad(b, s * pN.x, -1.0f), s * ab, s * pN.x);
-        float3 basisY  = float3(ab, mad(a, pN.y, -s), pN.y);
-        float2 tileXY  = float2((float)((asuint(selectedProbe) << 3u) & 2040u), (float)((asuint(selectedProbe) >> 5u) & 134217720u));
-
-        [loop]
-        for (uint sp = 0u; sp < 2u; ++sp)
-        {
-            if (select(sp == 0u, !doSpec1, !doSpec2))
-            {
-                continue;
-            }
-
-            float3 surfN = N;
-            float  rSq   = roughSq;
-            if (sp == 0u)
-            {
-                Texture2D<float4> specNorm = load_gbufSpecNormTex();
-                float4 specNR = specNorm.Load(int3(pix, 0));
-                surfN = decode_oct24(specNR.xyz);
-                rSq   = max(0.00100000005f, specNR.w * specNR.w);
-            }
-
-            float3 R  = mad(surfN, -2.0f * dot(viewDir, surfN), viewDir);
-            float  lx = dot(R, basisX);
-            float  ly = dot(R, basisY);
-            float  lz = dot(R, pN);
-
-            float ax = abs(lx);
-            float ay = abs(ly);
-            float t  = min(ax, ay) / (max(ax, ay) + 5.42101086e-20f);
-            float poly = mad(t, -0.0251390971f, 0.0419038832f);
-            poly = mad(poly, t, 0.08817707f);
-            poly = mad(poly, t, -0.247333735f);
-            poly = mad(poly, t, 0.00615720171f);
-            poly = mad(poly, t, 0.636226535f);
-            float phi = select(ax < ay, mad(-poly, t, 0.999995947f), mad(poly, t, 4.06758545e-06f));
-
-            float r  = sqrt(1.0f - abs(lz));
-            float v  = r * phi;
-            float u  = mad(r, -phi, r);
-            float eu = asfloat(asuint(select(lz < 0.0f, 1.0f - v, u)) ^ (asuint(lx) & 0x80000000u));
-            float ev = asfloat(asuint(select(lz < 0.0f, 1.0f - u, v)) ^ (asuint(ly) & 0x80000000u));
-            float2 octUV = mad(float2(eu + ev, eu - ev), 0.5f, 0.5f);
-
-            float mipF    = min(2.0f, log2(mad(8.0f, max(0.0f, mad(mipScale, rSq, -0.125f)), 1.0f)));
-            float mip0    = min(3.0f, floor(mipF));
-            float mip1    = min(3.0f, mip0 + 1.0f);
-            float mipFrac = frac(mipF);
-
-            float res0 = (float)(8u >> ((uint)mip0 & 31u));
-            float2 uv0 = mad(8.0f * clamp(octUV * res0, 0.5f, res0 - 0.5f), 1.0f / res0, tileXY) * invAtlasSize;
-            float3 s0rgb = probeAtlasTex.SampleLevel(s0, uv0, mip0).xyz;
-
-            float res1 = (float)(8u >> ((uint)mip1 & 31u));
-            float2 uv1 = mad(8.0f * clamp(octUV * res1, 0.5f, res1 - 0.5f), 1.0f / res1, tileXY) * invAtlasSize;
-            float3 s1rgb = probeAtlasTex.SampleLevel(s0, uv1, mip1).xyz;
-
-            float3 specRGB = lerp(s0rgb, s1rgb, mipFrac);
-            if (sp == 0u)
-            {
-                float x   = min(10.0f, 0.0199999996f * linearZ);
-                float exP = exp2(1.44269502f * x);
-                float exN = exp2(-1.44269502f * x);
-                float th  = saturate((exP - exN) / (exP + exN));
-                float2 specAo = isSub3
-                    ? asfloat(cbMain_d(15).xy)
-                    : cbMain224.zw;
-                float aoExp   = max(specAo.x, specAo.y * (th * th));
-                float aoScale = pow_or_one(saturate(bentDotN), aoExp);
-                uavTab1_384[pix] = float4(specRGB * aoScale, 0.0f);
-            }
-            else
-            {
-                uavTab1_416[pix] = float4(specRGB, 0.0f);
-            }
-        }
     }
 
     if (isEvenPix)

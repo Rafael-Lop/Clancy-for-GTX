@@ -103,6 +103,11 @@ impl FileTexture {
     pub(crate) fn resource(&self) -> &ID3D12Resource {
         &self.there.resource
     }
+
+    /// A table that all passes of a frame share has a view of it.
+    pub(crate) fn named_by_passes(&self) {
+        self.there.named_by_passes();
+    }
 }
 
 /// Who writes the views of the files' textures into slots. A slot has a turn, which ends when something else is written into it.
@@ -610,6 +615,7 @@ impl Store {
         if s.users == 0 {
             self.kept.remove(&s.since);
             self.kept_bytes -= s.bytes;
+            s.tex.set_nobodys(false);
         }
         s.users += 1;
         Some(s.tex.clone())
@@ -659,6 +665,7 @@ impl Store {
             self.host.clear_resident(name, &key);
             return;
         }
+        tex.set_nobodys(true);
         self.times += 1;
         if let Some(s) = self.named.get_mut(&name) {
             s.since = self.times;
@@ -2102,11 +2109,6 @@ impl Files {
         books.remove(handle, self.frame.load(Relaxed))
     }
 
-    /// Local-VRAM heaps holding streamed textures, for residency reclaim when headroom returns.
-    pub(crate) fn pageables(&self) -> Vec<(windows::Win32::Graphics::Direct3D12::ID3D12Pageable, u64)> {
-        self.card.pageables()
-    }
-
     pub(crate) fn line(&self) -> String {
         let c = &self.counts;
         let n = |v: &AtomicU64| v.load(Relaxed);
@@ -2284,6 +2286,9 @@ impl Files {
             unsafe { std::slice::from_raw_parts(l.memory as *const u8, l.size as usize) }
         };
         let tex = layout.as_ref().filter(|_| !bytes.is_empty()).map(|l| Tex::new(&self.card, &key, l, 0));
+        if let Some(tex) = &tex {
+            tex.came_whole();
+        }
         let mut r = Record::new(key, layout.clone(), Kind::Whole);
         (r.latest, r.whole, r.flying) = (tex.clone(), true, u32::from(tex.is_some()));
         r.loaded = Some(Loading { named: false, told: false, objects: 0, start: bytes[..l.row_prefix_len.min(bytes.len())].into() });

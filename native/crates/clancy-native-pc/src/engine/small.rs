@@ -15,15 +15,22 @@ pub fn leave_out_levels(levels: u32) {
 /// In place of the engine's choice of how fine a texture is wanted: 3 (the finest) to 0, one less with every threshold that its distance (squared)
 /// reaches. Each is one level.
 extern "system" fn level(distance: f32, thresholds: *const f32, count: u32, scale: f32) -> u32 {
-    let distance = distance * scale * super::texture_relief::farther();
+    let raw = distance * scale;
     let thresholds = if count == 0 {
         &[]
     } else {
         // SAFETY: the engine's own `count` numbers.
         unsafe { std::slice::from_raw_parts(thresholds, count as usize) }
     };
+    // Clancy for GTX: protect near foreground objects (< thresholds[0]: phone, player, weapons, car interior)
+    // from dynamic VRAM relief coarsening; only push mid/far distances out under pressure.
+    let effective = if thresholds.first().is_some_and(|&t0| raw < t0) {
+        raw
+    } else {
+        raw * super::texture_relief::farther()
+    };
     // (What cannot be compared counts as reached, as in the engine's.)
-    let passed = thresholds.iter().position(|&t| t > distance).unwrap_or(thresholds.len());
+    let passed = thresholds.iter().position(|&t| t > effective).unwrap_or(thresholds.len());
     3u32.saturating_sub(passed as u32).saturating_sub(COARSER.load(Relaxed))
 }
 
@@ -193,6 +200,19 @@ mod tests {
         leave_out_levels(1);
         assert_eq!(levels(1.0), [2, 2, 1, 0, 0, 0]);
         leave_out_levels(0);
+    }
+
+    #[test]
+    fn near_foreground_stays_sharp_under_texture_relief() {
+        let t = [100.0, 400.0, 1600.0];
+        super::super::texture_relief::set_farther_for_test(4.0);
+        // Near objects (< thresholds[0] = 100.0) ignore farther() and stay at level 3.
+        assert_eq!(level(0.0, t.as_ptr(), 3, 1.0), 3);
+        assert_eq!(level(99.0, t.as_ptr(), 3, 1.0), 3);
+        // Mid/far objects (>= thresholds[0]) are pushed out by farther() = 4.0.
+        assert_eq!(level(100.0, t.as_ptr(), 3, 1.0), 1);
+        assert_eq!(level(400.0, t.as_ptr(), 3, 1.0), 0);
+        super::super::texture_relief::set_farther_for_test(1.0);
     }
 
     #[test]

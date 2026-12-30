@@ -2,8 +2,8 @@
 //!
 //! The engine asks rays for the light that comes from walls and floors, for what is reflected where the screen does not show it, and for the light in
 //! the air of a room. Without structures they find nothing, and its programs leave the sky's light everywhere or none. Right after such a program a
-//! pass of ours puts an estimate there: the light the surfaces on the screen sent out in the frame before, in 64x36 cells, gathered at 160x90 points
-//! by how much of what is around each they cover.
+//! pass of ours puts an estimate there: the light the surfaces on the screen sent out in the frame before, in 32x18 cells, gathered at 160x90 points
+//! (50% temporal checkerboard after frame 0) by how much of what is around each they cover.
 //!
 //! All of this, and where the programs have what is needed, is from Clancy's `ambient.rs`, `mirror.rs` and `light_records.rs` (GPL-3.0-or-later;
 //! that a stand-in can be put there is a find of one of its contributors).
@@ -174,9 +174,9 @@ const CODE: [&[u8]; 12] = [
 const CORNER: &[u8] = include_bytes!("../../shaders/estimate_corner.dxil");
 const MIRROR: &[u8] = include_bytes!("../../shaders/estimate_mirror.dxil");
 
-/// The bytes of what is kept from frame to frame, as `shaders/estimate.hlsl` has it: the cells and the points.
-const CELLS: u64 = 64 * 36;
-const CELL_BYTES: u64 = (79 * CELLS + 2) * 16;
+/// The bytes of what is kept from frame to frame, as `shaders/estimate.hlsl` has it: the cells (including `SHARES` feedback slots) and the points.
+const CELLS: u64 = 32 * 18;
+const CELL_BYTES: u64 = (104 * CELLS + 2) * 16;
 const POINT_BYTES: u64 = (160 * 90 * 16 + 2) * 16;
 
 struct Passes {
@@ -206,11 +206,19 @@ pub(super) struct Estimate {
     colours: Mutex<Option<Colours>>,
     /// The roles somebody followed already (for the log).
     said: AtomicU32,
+    /// Checkerboard frame counter for `gather`.
+    frame: AtomicU32,
 }
 
 impl Default for Estimate {
     fn default() -> Estimate {
-        Estimate { without_rays: AtomicBool::new(!crate::render::light::rays()), passes: OnceLock::new(), colours: Mutex::default(), said: AtomicU32::new(0) }
+        Estimate {
+            without_rays: AtomicBool::new(!crate::render::light::rays()),
+            passes: OnceLock::new(),
+            colours: Mutex::default(),
+            said: AtomicU32::new(0),
+            frame: AtomicU32::new(0),
+        }
     }
 }
 
@@ -284,14 +292,24 @@ impl Passes {
     }
 }
 
-/// What our programs wrote is there for the next; with `all` what anybody did before is over (a mirror's pixels read our cells).
+/// What our programs wrote is there for the next; with `all` the prior compute work is visible to our compute passes.
 fn barrier(list: &ID3D12GraphicsCommandList7, all: bool) {
-    let (sync, access) = if all {
-        (D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_ACCESS_COMMON)
+    let (sync_before, sync_after, access_before, access_after) = if all {
+        (
+            D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+            D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+            D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+            D3D12_BARRIER_ACCESS(D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0 | D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0),
+        )
     } else {
-        (D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS)
+        (
+            D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+            D3D12_BARRIER_SYNC_COMPUTE_SHADING,
+            D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+            D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+        )
     };
-    let all = D3D12_GLOBAL_BARRIER { SyncBefore: sync, SyncAfter: sync, AccessBefore: access, AccessAfter: access };
+    let all = D3D12_GLOBAL_BARRIER { SyncBefore: sync_before, SyncAfter: sync_after, AccessBefore: access_before, AccessAfter: access_after };
     let group = D3D12_BARRIER_GROUP { Type: D3D12_BARRIER_TYPE_GLOBAL, NumBarriers: 1, Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &all } };
     // SAFETY: a list of the caller's; the barrier lives for the call.
     unsafe { list.Barrier(&[group]) };
@@ -398,17 +416,17 @@ impl Recorder {
             let Some(roots) = pipe.roots(self.ctx) else { return };
             let image = self.seen(1, &roots, written(Role::Misses));
             match image.filter(|i| pc_format(i.tex.title.format) == 26 && !i.tex.title.volume()) {
-                Some(image) => self.run_passes(list, &image, image.slot, [0.0; 2], [0; 2], &[(Part::Nothing, image.size().map(|s| s.div_ceil(8)), 1)]),
+                Some(image) => self.run_passes(list, &image, image.slot, [0.0; 2], [0; 2], 0, &[(Part::Nothing, image.size().map(|s| s.div_ceil(8)), 1)]),
                 None => self.r.why("reflections without rays: no picture to clear"),
             }
         }
     }
 
-    /// Passes of ours over `image`, with `depth` (a slot) and its size. The list's state for dispatches is ours then.
-    unsafe fn run_passes(&mut self, list: &ID3D12GraphicsCommandList7, image: &Seen, depth: u32, [level, other]: [f32; 2], size: [u32; 2], parts: &[(Part, [u32; 2], u32)]) {
+    /// Passes of ours over `image`, with `depth` (a slot), its size, and checkerboard `parity`. The list's state for dispatches is ours then.
+    unsafe fn run_passes(&mut self, list: &ID3D12GraphicsCommandList7, image: &Seen, depth: u32, [level, other]: [f32; 2], size: [u32; 2], parity: u32, parts: &[(Part, [u32; 2], u32)]) {
         let Some(p) = self.passes() else { return };
         let views = self.r.views.clone();
-        let words = [level.to_bits(), other.to_bits(), size[0], size[1], 0, 0];
+        let words = [level.to_bits(), other.to_bits(), size[0], size[1], parity, 0];
         // SAFETY: a list with the views' heap; the engine's program has just used what the two slots show, in the layouts they need; buffers and
         // programs that live as long as the renderer.
         unsafe {
@@ -446,7 +464,7 @@ impl Recorder {
     /// # Safety
     /// The dispatch was recorded just now, with [`Recorder::arguments`]; the context's thread.
     pub(super) unsafe fn follow(&mut self, list: &ID3D12GraphicsCommandList7, pipe: Pipe, plan: &Plan, role: Role) {
-        const GATHERED: [(Part, [u32; 2], u32); 3] = [(Part::Place, [8, 9], 1), (Part::Gather, [5, 90], 1), (Part::GatherMore, [450, 1], 1)];
+        const GATHERED: [(Part, [u32; 2], u32); 3] = [(Part::Place, [4, 5], 1), (Part::Gather, [225, 1], 1), (Part::GatherMore, [225, 1], 1)];
         let wanted = Wanted::now();
         if !wanted.follows(role) || role == Role::Misses && ctx!(self, pipe.values().1, u32) > SEEN_THROUGH {
             return;
@@ -467,20 +485,27 @@ impl Recorder {
             let groups = size.map(|s| s.div_ceil(8));
             match role {
                 Role::Resolves if wanted.neutral > 0.0 => {
-                    self.run_passes(list, &image, image.slot, [wanted.neutral, 0.0], size, &[(Part::Neutral, groups, 1)]);
+                    self.run_passes(list, &image, image.slot, [wanted.neutral, 0.0], size, 0, &[(Part::Neutral, groups, 1)]);
                 }
                 Role::Resolves => {
                     let Some(depth) = self.read_by(1, &roots, plan, |s| s.shows_depth(false) && s.size() == size) else {
                         return self.r.why("light estimate: no depth of the picture's size where the engine resolves its light");
                     };
-                    let parts = [GATHERED[0], GATHERED[1], GATHERED[2], (Part::Raise, groups, 1)];
-                    self.run_passes(list, &image, depth.slot, [wanted.share, 0.0], size, &parts);
+                    let frame = self.r.estimate.frame.fetch_add(1, Relaxed);
+                    if frame == 0 {
+                        // Frame 0: populate both checkerboard halves immediately so there is no uninitialized tile.
+                        self.run_passes(list, &image, depth.slot, [wanted.share, 0.0], size, 0, &GATHERED);
+                        self.run_passes(list, &image, depth.slot, [wanted.share, 0.0], size, 1, &[(Part::Gather, [225, 1], 1), (Part::GatherMore, [225, 1], 1), (Part::Raise, groups, 1)]);
+                    } else {
+                        let parts = [GATHERED[0], GATHERED[1], GATHERED[2], (Part::Raise, groups, 1)];
+                        self.run_passes(list, &image, depth.slot, [wanted.share, 0.0], size, frame & 1, &parts);
+                    }
                 }
-                Role::Keeps => self.run_passes(list, &image, image.slot, [wanted.share, 0.0], size, &[(Part::Keep, [64, 36], 1), (Part::Mean, [1, 1], 1)]),
+                Role::Keeps => self.run_passes(list, &image, image.slot, [wanted.share, 0.0], size, 0, &[(Part::Keep, [32, 18], 1), (Part::Mean, [1, 1], 1)]),
                 Role::Air | Role::Transparent => {
                     let most = if role == Role::Air { wanted.air } else { 1.0 };
                     let deep = image.tex.title.depth.div_ceil(2);
-                    self.run_passes(list, &image, image.slot, [wanted.share, most], size, &[(Part::Air, groups, deep)]);
+                    self.run_passes(list, &image, image.slot, [wanted.share, most], size, 0, &[(Part::Air, groups, deep)]);
                 }
                 _ => {
                     // (Its picture is half the scene's.)
@@ -491,10 +516,16 @@ impl Recorder {
                     };
                     match depth {
                         Some(depth) => {
-                            let parts = [GATHERED[0], GATHERED[1], GATHERED[2], (Part::Reflect, groups, 1)];
-                            self.run_passes(list, &image, depth.slot, [wanted.reflections, 0.0], depth.size(), &parts);
+                            if wanted.share > 0.0 {
+                                // `Role::Resolves` already gathered `points` this frame.
+                                self.run_passes(list, &image, depth.slot, [wanted.reflections, 0.0], depth.size(), 0, &[(Part::Reflect, groups, 1)]);
+                            } else {
+                                let frame = self.r.estimate.frame.fetch_add(1, Relaxed);
+                                let parts = [GATHERED[0], GATHERED[1], GATHERED[2], (Part::Reflect, groups, 1)];
+                                self.run_passes(list, &image, depth.slot, [wanted.reflections, 0.0], depth.size(), frame & 1, &parts);
+                            }
                         }
-                        None => self.run_passes(list, &image, image.slot, [wanted.reflections, 0.0], size, &[(Part::Bound, groups, 1)]),
+                        None => self.run_passes(list, &image, image.slot, [wanted.reflections, 0.0], size, 0, &[(Part::Bound, groups, 1)]),
                     }
                 }
             }

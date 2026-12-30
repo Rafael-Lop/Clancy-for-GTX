@@ -311,6 +311,7 @@ fn a_depth_is_what_the_camera_before_saw_of_what_stands_still() {
     let mut made = Err(String::new());
     gpu.run(|list| made = distances.record(list, &engines, &picture, &words_of(&road.view(1)), SIZE));
     assert_eq!(off(&words(&gpu, &made.unwrap()[0], DXGI_FORMAT_R32_FLOAT, SIZE), &was), few);
+    assert!(distances.pictures.is_empty(), "no full-frame copy should be allocated when shadow_hack is off by default");
     let complaints = gpu.complaints();
     assert!(complaints.is_empty(), "{}", complaints.join(" | "));
 }
@@ -376,6 +377,7 @@ fn the_library_leaves_a_cars_shadow_under_it() {
     };
     let look = |with: bool, step: f32| {
         let made = Generation::of(library, &gpu.device, For { size: SIZE, format, render: SIZE }, marks(&said, format, false)).unwrap();
+        made.distances.lock().unwrap().shadow_hack = true;
         for n in 0..5 {
             let road = Road { at: [n as f32 * step, (n as f32 - 1.0) * step] };
             let [depth, moved, _] = road.gives(SIZE);

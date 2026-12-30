@@ -305,9 +305,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
     uint   giFlags   = giFlagsTex.Load(int3(pix, 0)).y;
 
     bool hasSpec  = ((giFlags >> 2u) & 1u) != 0u;
-    bool hasTrans = (giFlags & 8u) != 0u;
     bool isEven   = ((pix.x | pix.y) & 1u) == 0u;
-    bool needsHistory = hasSpec | hasTrans | isEven;
+    // When DXR 1.1 is off, `probeAtlasTex` is sky-poisoned so specular and translucent GI are zeroed;
+    // only even pixels need temporal reprojection for half-res RGB655 depth offset (uavTab1_832).
+    bool needsHistory = isEven;
 
     float4 cam8 = asfloat(camBuf.Load4(camBias + 8u));
     float linearZ = cam8.x / ((cam8.y + 1.0f) - depth);
@@ -332,15 +333,23 @@ void main(uint3 dtid : SV_DispatchThreadID)
         select(isMat2, 2u,
         select((matId3 == 3u) | ((matFlags & 64u) != 0u), 3u, 0u)));
 
-    // Keep PSV0 bindings 100% identical to the pack's `34fb51b8a0312e82` without executing diffuse history loads.
+    // Keep PSV0 bindings 100% identical to the pack's `34fb51b8a0312e82` without executing diffuse/specular/trans history loads.
     float3 diffFinal = 0.0f;
     if (ud[0].w == 0x7f7f7f7fu)
     {
-        diffFinal = prevDiffTex.Load(int3(0, 0, 0)).xyz + curDiffTex.Load(int3(0, 0, 0)).xyz;
+        diffFinal = prevDiffTex.Load(int3(0, 0, 0)).xyz
+            + curDiffTex.Load(int3(0, 0, 0)).xyz
+            + prevSpecTex.Load(int3(0, 0, 0)).xyz
+            + curSpecTex.Load(int3(0, 0, 0)).xyz
+            + prevTransTex.Load(int3(0, 0, 0)).xyz
+            + curTransTex.Load(int3(0, 0, 0)).xyz
+            + expLutTex.SampleLevel(s1, float2(0.0f, 0.0f), 0.0f).xyz
+            + asfloat(expBuf.Load(srv_bias(1u)))
+            + asfloat(prevExpBuf.Load(srv_bias(2u)));
     }
 
-    // Fast exit for non-specular, non-translucent, odd pixels: diffuse GI is overwritten by `estimate_raise`,
-    // so skip all motion-vector, previous-frame depth/normal/meta/AO, and specular/translucent fetches!
+    // Fast exit for odd pixels: diffuse GI is overwritten by `estimate_raise`, and sky-poisoned
+    // probe specular/translucent GI are zeroed cleanly when DXR 1.1 is off.
     uint packSpecFlag = cbTonemap_d(42).x;
     if (!needsHistory)
     {
@@ -352,11 +361,23 @@ void main(uint3 dtid : SV_DispatchThreadID)
         {
             uavTab1_704[pix] = float4(diffFinal, 0.0f);
         }
-        uavTab1_512[pix] = linearZ.xxxx;
+        uavTab1_512[pix] = select(hasSpec, -linearZ, linearZ).xxxx;
         uavTab1_576[pix] = float4(encode_oct_unorm(N), 0.0f, 0.0f);
         uint rough2Packed = (uint)(0.428571463f * (float)roughBits3);
         uint metaWord = (surfaceClass << 6u) | (rough2Packed << 4u) | 1u;
         uavTab1_544[pix] = asfloat(metaWord).xxxx;
+        if (hasSpec)
+        {
+            if (packSpecFlag != 0u)
+            {
+                uavTab1_608[pix] = 0.0f;
+            }
+            else
+            {
+                uavTab1_800[pix] = 0.0f;
+            }
+            uavTab1_768[pix] = 0.0f;
+        }
         if (packSpecFlag != 0u)
         {
             uavTab1_640[pix] = 0.0f;
@@ -368,9 +389,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
         return;
     }
 
-    // Temporal reprojection for specular, translucent, or half-res RGB655 pixels.
+    // Temporal reprojection for even half-res RGB655 pixels.
     const float2 uv = saturate((pixF + 0.5f) * screenParams.zw);
-    float2 expCur = asfloat(expBuf.Load2(srv_bias(1u)));
     float2 mv = mvTex.SampleLevel(s0, uv, 0.0f).xy;
 
     float4 cam24   = asfloat(camBuf.Load4(camBias + 24u));
@@ -390,11 +410,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     float4 reprojW = 0.0f;
     float  blendFactor = 0.0f;
-    float  specHistFactor = 1.0f;
     int    effHistCount = 1;
-    float  negMaxPrevDepth = asfloat(0x80000000u);
-    float  prevExp = 0.0f;
-    bool4  prevProbe = false;
 
     bool reprojInBounds = (enableReproj != 0u) &
         (abs(mad(prevUV.x, 2.0f, -1.0f)) < 1.0f) &
@@ -404,7 +420,6 @@ void main(uint3 dtid : SV_DispatchThreadID)
     {
         float4 gPrevSigned = prevDepthTex.GatherRed(s0, gatherUV);
         float4 gPrevDepth = abs(gPrevSigned);
-        prevProbe = gPrevSigned < 0.0f;
         float4 gPrevNormX = prevNormTex.GatherRed(s0, gatherUV);
         float4 gPrevNormY = prevNormTex.GatherGreen(s0, gatherUV);
         uint4  gPrevMeta  = asuint(prevMetaTex.GatherRed(s0, gatherUV));
@@ -421,9 +436,6 @@ void main(uint3 dtid : SV_DispatchThreadID)
         float uvDiff = sqrt(du * du + dv * dv);
         float motionFactor = saturate(999.999939f * uvDiff);
         float normalMotionTerm = saturate(250.0f * uvDiff);
-
-        float maxPrevDepth = max(max(gPrevDepth.w, gPrevDepth.z), max(gPrevDepth.x, gPrevDepth.y));
-        negMaxPrevDepth = -maxPrevDepth;
 
         float2 cbMain256 = asfloat(cbMain_d(16).zw);
         float  depthRejSlow = asfloat(cbMain_d(7).w);
@@ -488,8 +500,6 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float4 depthPenalty = mad(-0.5f * saturate(64.0f * relDz), motionFactor, 1.0f);
             float reprojConf = dot(reprojW, depthPenalty) * accNormalConf;
 
-            prevExp = asfloat(prevExpBuf.Load(srv_bias(2u)));
-
             float3 cbMain512 = asfloat(cbMain_d(32).xyz);
             float  useRoughDisocc = asfloat(cbMain_d(13).w);
             float  specHistScale  = asfloat(cbMain_d(30).z);
@@ -531,7 +541,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float2 cbMain400 = asfloat(cbMain_d(25).xy);
             float roughMod4 = select(isMat1Or2 & (cbMain400.x > 0.0f), mad(cbMain400.y, 1.0f - rough4, rough4), rough4);
 
-            specHistFactor = specHistScale * roughMod4;
+            float specHistFactor = specHistScale * roughMod4;
             effHistCount = min((int)max(1.0f, 16.0f * conf * specHistFactor), histCount);
             int maxHist = select(isMat1Or2, maxHistB, maxHistA);
             int clampedHist = min(maxHist, effHistCount);
@@ -555,95 +565,27 @@ void main(uint3 dtid : SV_DispatchThreadID)
     uint metaWord = (surfaceClass << 6u) | (rough2Packed << 4u) | (uint)min(15, effHistCount);
     uavTab1_544[pix] = asfloat(metaWord).xxxx;
 
-    float tonemapScale = 0.0f;
-    float viewAlign = 0.0f;
-    if (hasSpec | (hasTrans & (blendFactor > 0.0f)))
-    {
-        tonemapScale = asfloat(cbTonemap_d(9).x) * expLutTex.Load(int3(0, 0, 0)).x;
-
-        if (blendFactor > 0.0f)
-        {
-            float3 pr0 = asfloat(cbMain_d(21).xyz);
-            float3 pr1 = asfloat(cbMain_d(22).xyz);
-            float3 pr2 = asfloat(cbMain_d(23).xyz);
-            float2 prevNdc = float2(mad(prevUV.x, 2.0f, -1.0f), mad(prevUV.y, -2.0f, 1.0f));
-            float3 prevRay = float3(
-                mad(pr0.x, prevNdc.x, mad(pr0.y, prevNdc.y, pr0.z)),
-                mad(pr1.x, prevNdc.x, mad(pr1.y, prevNdc.y, pr1.z)),
-                mad(pr2.x, prevNdc.x, mad(pr2.y, prevNdc.y, pr2.z)));
-            float3 prevDir = normalize(prevRay * negMaxPrevDepth);
-            float3 curDir  = normalize(pos);
-            viewAlign = saturate((-dot(curDir, prevDir) - 0.995000005f) * 200.000198f);
-        }
-    }
-
+    // Zero specular and translucent GI outputs cleanly so no sky-poisoned or stale history leaks indoors.
     if (hasSpec)
     {
-        float3 curSpec = curSpecTex.Load(int3(pix, 0)).xyz * expCur.x;
-        float3 tmSpec  = tonemap_fwd(curSpec, tonemapScale);
-
-        if (blendFactor > 0.0f)
-        {
-            float4 gSpecR = prevSpecTex.GatherRed(s1, gatherUV);
-            float4 gSpecG = prevSpecTex.GatherGreen(s1, gatherUV);
-            float4 gSpecB = prevSpecTex.GatherBlue(s1, gatherUV);
-            float4 specW = select(prevProbe, reprojW, 0.0f);
-            float  specSum = specW.x + specW.y + specW.z + specW.w;
-            bool   anyProbe = specSum > 0.0f;
-            specW = select(all(prevProbe), specW, specW / select(anyProbe, specSum, 1.0f));
-            float3 prevSpec = weighted_gather_rgb(specW, gSpecR, gSpecG, gSpecB) * prevExp;
-            float3 tmPrevSpec = tonemap_fwd(prevSpec, tonemapScale);
-            tmSpec = lerp(tmSpec, tmPrevSpec, select(anyProbe, (blendFactor * specHistFactor) * viewAlign, 0.0f));
-        }
-
-        float3 specFinal = tonemap_inv(tmSpec, tonemapScale) * expCur.y;
-
         if (packSpecFlag != 0u)
         {
-            uavTab1_608[pix] = asfloat(pack_rgb9e5(specFinal)).xxxx;
+            uavTab1_608[pix] = 0.0f;
         }
         else
         {
-            uavTab1_800[pix] = float4(specFinal, 0.0f);
+            uavTab1_800[pix] = 0.0f;
         }
-        uavTab1_768[pix] = float4(specFinal, 0.0f);
-    }
-
-    float3 transFinal = 0.0f;
-    if (hasTrans)
-    {
-        float3 transVal = curTransTex.Load(int3(pix, 0)).xyz * expCur.x;
-
-        if (blendFactor > 0.0f)
-        {
-            float4 gTR = prevTransTex.GatherRed(s1, gatherUV);
-            float4 gTG = prevTransTex.GatherGreen(s1, gatherUV);
-            float4 gTB = prevTransTex.GatherBlue(s1, gatherUV);
-            float4 tw = select((gTR + gTG + gTB) > 0.0f, reprojW, 0.0f);
-            float twSum = tw.x + tw.y + tw.z + tw.w;
-            if (twSum > 0.0f)
-            {
-                float3 prevTransRaw = weighted_gather_rgb(tw, gTR, gTG, gTB) / twSum;
-                if (any(prevTransRaw > 0.0f))
-                {
-                    float3 tmTrans     = tonemap_fwd(transVal, tonemapScale);
-                    float3 tmPrevTrans = tonemap_fwd(prevTransRaw * prevExp, tonemapScale);
-                    tmTrans = lerp(tmTrans, tmPrevTrans, (blendFactor * specHistFactor) * viewAlign);
-                    transVal = tonemap_inv(tmTrans, tonemapScale);
-                }
-            }
-        }
-
-        transFinal = transVal * expCur.y;
+        uavTab1_768[pix] = 0.0f;
     }
 
     if (packSpecFlag != 0u)
     {
-        uavTab1_640[pix] = select(hasTrans, asfloat(pack_rgb9e5(transFinal)).xxxx, 0.0f);
+        uavTab1_640[pix] = 0.0f;
     }
     else
     {
-        uavTab1_672[pix] = float4(transFinal, 0.0f);
+        uavTab1_672[pix] = 0.0f;
     }
 
     if (isEven)

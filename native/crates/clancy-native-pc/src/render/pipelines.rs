@@ -209,8 +209,8 @@ pub(crate) fn kept_for(memory: u64, tier: super::card::VramTier) -> usize {
         return n.clamp(512, 32768);
     }
     match tier {
-        super::card::VramTier::Small4Gb => kept_with(memory).min(2048),
-        super::card::VramTier::Medium6Gb => kept_with(memory).min(3072),
+        super::card::VramTier::Small4Gb => kept_with(memory).min(3584),
+        super::card::VramTier::Medium6Gb => kept_with(memory).min(4096),
         super::card::VramTier::Standard => kept_with(memory),
     }
 }
@@ -2047,8 +2047,8 @@ pub(crate) mod tests {
     fn a_pc_with_more_memory_keeps_more_of_them() {
         // Windows says a little less than there is.
         assert_eq!([8, 16, 32, 64].map(|gb: u64| kept_with((gb << 30) - (900 << 20))), [KEPT, KEPT, 2 * KEPT, 4 * KEPT]);
-        assert_eq!(kept_for(32u64 << 30, super::super::card::VramTier::Small4Gb), 2048);
-        assert_eq!(kept_for(32u64 << 30, super::super::card::VramTier::Medium6Gb), 3072);
+        assert_eq!(kept_for(32u64 << 30, super::super::card::VramTier::Small4Gb), 3584);
+        assert_eq!(kept_for(32u64 << 30, super::super::card::VramTier::Medium6Gb), 4096);
         assert_eq!(kept_for(32u64 << 30, super::super::card::VramTier::Standard), 2 * KEPT);
         assert!(kept_here() >= 512);
         // A thread that sleeps is not at work.

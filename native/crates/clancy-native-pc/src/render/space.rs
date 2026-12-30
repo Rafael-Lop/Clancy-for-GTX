@@ -2359,22 +2359,6 @@ impl Space {
         sparse >= 24
     }
 
-    /// Lower-threshold check used when another frame-end maintenance pass (e.g. hot-RT residency reclaim)
-    /// is already draining the GPU idle, so fragmented heaps are reclaimed for free in the same window.
-    pub(crate) fn can_piggyback_compact(&self) -> bool {
-        if !self.copies || !compact_enabled() || matches!(card::tier(), card::VramTier::Standard) {
-            return false;
-        }
-        let b = self.lock();
-        let free_bytes = b.free_count as u64 * GRANULE;
-        if free_bytes < (128u64 << 20) {
-            return false;
-        }
-        let half_cap = (self.heap_bytes / GRANULE / 2) as u32;
-        let sparse = b.heaps.iter().filter(|h| h.heap.is_some() && !h.shows.is_empty() && h.used > 0 && h.used <= half_cap && h.queued == 0).count();
-        sparse >= 12
-    }
-
     /// `true` when sparse heap fragmentation is severe (e.g. right after loading a save, where 40-140
     /// half-empty heaps waste 300-700 MiB of VRAM) so the caller can compact up to 48 heaps in one pass.
     pub(crate) fn heavy_fragmentation(&self) -> bool {
@@ -2571,32 +2555,6 @@ impl Space {
         let compacted_mib = (c.compact_heaps.load(Relaxed) * self.heap_bytes) >> 20;
         (live, heaps, empty, half, self.frames_on_card, compacted_mib)
     }
-
-    /// Active buffer/frame-arena heaps in local VRAM, for residency reclaim when Windows demotes them to RAM.
-    pub(crate) fn pageables(&self) -> Vec<(ID3D12Pageable, u64)> {
-        let b = self.lock();
-        let mut out = Vec::new();
-        for t in &b.heaps {
-            if let Some(h) = &t.heap {
-                // Include whole heaps (frame arena, persistent buffers) and non-empty dealt heaps.
-                if t.shows.is_empty() || t.used > 0 {
-                    // SAFETY: plain query of a live heap's description.
-                    let desc = unsafe { h.heap.GetDesc() };
-                    let is_local = desc.Properties.Type == D3D12_HEAP_TYPE_DEFAULT
-                        || desc.Properties.Type == D3D12_HEAP_TYPE_GPU_UPLOAD
-                        || (desc.Properties.Type == D3D12_HEAP_TYPE_CUSTOM
-                            && desc.Properties.MemoryPoolPreference == D3D12_MEMORY_POOL_L1);
-                    if is_local {
-                        if let Ok(p) = h.heap.cast::<ID3D12Pageable>() {
-                            out.push((p, desc.SizeInBytes));
-                        }
-                    }
-                }
-            }
-        }
-        out
-    }
-
     /// The counters in one line.
     pub(crate) fn line(&self) -> String {
         let c = &self.counts;

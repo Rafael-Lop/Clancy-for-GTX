@@ -19,8 +19,10 @@ const DISTANT: u8 = 2;
 const PASSES: u8 = 4;
 /// What the frames before had of the layer one sees through: without rays glasses glow indoors with it.
 const GLASS: u8 = 8;
+/// Dead ray-tracing frame statistics (`TemporalResolve2_Opaque_FrameStatistics`, unused when DXR 1.1 is off).
+const RT_STATS: u8 = 16;
 
-const PARTS: [(u64, u8); 9] = [
+const PARTS: [(u64, u8); 10] = [
     (0x5dc3_b259_8662_2949, WATER),
     (0x6f22_5b64_1c5b_0708, WATER),
     (0xa1b2_0bc4_7e3c_9597, DISTANT),
@@ -30,6 +32,7 @@ const PARTS: [(u64, u8); 9] = [
     (0x0238_4a60_fda6_f2d0, PASSES),
     (0x731a_3917_1b56_8298, PASSES),
     (0x3499_2f2b_65a7_89a5, GLASS),
+    (0x7188_3e40_620a_567a, RT_STATS),
 ];
 
 /// Which of them the player leaves out.
@@ -64,8 +67,8 @@ pub(super) fn rays() -> bool {
         if !on {
             let skip_dead_rt = super::stays_on("CLANCY_GTX_SKIP_DEAD_RT");
             if skip_dead_rt {
-                tracing::info!("PC renderer: ray tracing is off: nothing is built for rays, and distant RT shadow passes are skipped (CLANCY_GTX_SKIP_DEAD_RT=0 keeps them)");
-                WITHOUT.fetch_or(GLASS | DISTANT, Relaxed);
+                tracing::info!("PC renderer: ray tracing is off: nothing is built for rays, and dead RT stats passes are skipped while keeping distant LeakPlug shadow passes intact (CLANCY_GTX_SKIP_DEAD_RT=0 keeps all)");
+                WITHOUT.fetch_or(GLASS | RT_STATS, Relaxed);
             } else {
                 tracing::info!("PC renderer: ray tracing is off: nothing is built for rays, and they find nothing");
                 WITHOUT.fetch_or(GLASS, Relaxed);
@@ -99,6 +102,7 @@ mod tests {
         let (water, far, other) = (of(PARTS[1].0), of(PARTS[3].0), of(1));
         assert_eq!((water, far, other), (WATER, DISTANT, 0));
         assert_eq!(part([None, None, Some(1), Some(PARTS[7].0)]), PASSES);
+        assert_eq!(of(PARTS[9].0), RT_STATS);
         let now = || [water, far, other].map(left_out);
         assert_eq!(now(), [false; 3]);
         set(Light::Water, Some(0.0));

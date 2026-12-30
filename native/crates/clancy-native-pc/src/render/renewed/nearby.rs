@@ -453,9 +453,8 @@ fn gtx_fast_gi_matches_psv0_and_non_diffuse_outputs() {
     }
     let (a, _) = s.run(&gpu, &full_tabled, 1);
     let (b, _) = s.run(&gpu, forms[0], 1);
-    // Check non-diffuse UAVs: 0=uav640(trans), 1=uav672(trans), 2=uav512(linearZ), 3=uav576(normalOct),
-    // 5=uav608(spec), 6=uav768(spec), 7=uav800(spec), 10=uav832(halfTex).
-    for &n in &[0usize, 1, 2, 3, 5, 6, 7, 10] {
+    // Check preserved non-diffuse UAVs against full_tabled: 2=uav512(linearZ), 3=uav576(normalOct), 10=uav832(halfTex).
+    for &n in &[2usize, 3, 10] {
         let f = WRITTEN[n];
         let k = words(f);
         let mut off = 0u32;
@@ -468,6 +467,12 @@ fn gtx_fast_gi_matches_psv0_and_non_diffuse_outputs() {
             off += u32::from(differs);
         }
         assert_eq!(off, 0, "written UAV {n} had {off} mismatched pixels");
+    }
+    // Check sky-poisoned specular/trans UAVs are cleanly zeroed when DXR 1.1 is off:
+    // 0=uav640(trans packed), 1=uav672(trans), 5=uav608(spec packed), 6=uav768(spec), 7=uav800(spec).
+    for &n in &[0usize, 1, 5, 6, 7] {
+        let nonzero = b[n].iter().filter(|&&w| w != 0).count();
+        assert_eq!(nonzero, 0, "written UAV {n} must be zeroed on no-RT fast path, found {nonzero} nonzero words");
     }
     // Benchmark 1920x1080 on live GPU (mostly opaque non-specular pixels, 15% specular, 20% disoccluded leaves).
     let bench = Scene::of(

@@ -7,7 +7,7 @@
 //! there is memory already if they fit, so what is used stays together and the blocks behind it run empty.
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::w;
@@ -28,6 +28,8 @@ pub(super) const FRAMES: u64 = 6;
 /// Frames a block keeps its memory with nothing in it, if that is not too long ([`card::is_done_with`]). (Whoever drives through a town comes for it
 /// again at once.)
 const KEPT: u64 = 300;
+/// The same in time, for a card so full that three hundred frames take a minute and a half: that is when the memory is wanted back most.
+const KEPT_FOR: Duration = Duration::from_secs(5);
 
 /// See the module. Places are counted from its beginning.
 pub(super) struct Field {
@@ -35,7 +37,8 @@ pub(super) struct Field {
     mapper: Arc<Mapper>,
     resource: ID3D12Resource,
     pub(super) va: u64,
-    /// A block keeps its memory for good on Radeon cards (`CLANCY_RT_STAYS_MAPPED`).
+    /// Radeon cards: a block without a piece keeps its memory while the card has room, and goes only [`KEPT`] frames later when it has not
+    /// (`CLANCY_RT_STAYS_MAPPED`).
     stays: bool,
     books: Mutex<Books>,
 }
@@ -85,6 +88,17 @@ fn blocks_of(at: u64, bytes: u64) -> std::ops::Range<usize> {
     (at / BLOCK) as usize..((at + bytes.max(1) - 1) / BLOCK) as usize + 1
 }
 
+/// Whether the memory of a block without a piece goes. `stays`: see [`Field::stays`]; `idle`: it has been so for long ([`idle`]). (Kept for good, the most a
+/// drive had ever needed stayed taken: 1288 MiB for 750 on a card with 8 GB, and Windows moved as much of the rest out of the card.)
+fn goes(stays: bool, short: bool, idle: bool, done_with: impl FnOnce() -> bool) -> bool {
+    if stays { short && idle } else { idle || done_with() }
+}
+
+/// Whether a block without a piece since frame `since`, `long` ago, has been so for long.
+fn idle(since: u64, long: Duration, now: u64) -> bool {
+    since + KEPT <= now || since + FRAMES <= now && long >= KEPT_FOR
+}
+
 impl Books {
     /// Addresses for a piece: the first place that is long enough and has memory already, else the first one.
     fn addresses(&mut self, bytes: u64) -> Option<u64> {
@@ -99,6 +113,23 @@ impl Books {
         }
         self.taken += bytes;
         Some(at)
+    }
+
+    /// The same from the other end, if `spare` bytes stay free: the end of the last place that is long enough and has memory there already, else of the last.
+    fn addresses_behind(&mut self, bytes: u64, spare: u64) -> Option<u64> {
+        if self.free.values().sum::<u64>() < bytes + spare {
+            return None;
+        }
+        let fits = |(_, len): &(&u64, &u64)| **len >= bytes;
+        let ready = |(at, len): &(&u64, &u64)| self.blocks.get(blocks_of(**at + **len - bytes, bytes)).is_some_and(|b| b.iter().all(|b| b.heap.is_some()));
+        let found = self.free.iter().rev().filter(fits).find(ready).or_else(|| self.free.iter().rev().find(fits));
+        let (&at, &len) = found?;
+        self.free.remove(&at);
+        if len > bytes {
+            self.free.insert(at, len - bytes);
+        }
+        self.taken += bytes;
+        Some(at + len - bytes)
     }
 
     fn join(&mut self, at: u64, bytes: u64) {
@@ -166,6 +197,15 @@ impl Field {
         Ok(at)
     }
 
+    /// The same at the other end of the addresses, if so many `spare` bytes of them stay free.
+    pub(super) fn take_behind(&self, bytes: u64, spare: u64) -> Option<u64> {
+        let bytes = Self::whole(bytes);
+        let mut b = self.lock();
+        let at = b.addresses_behind(bytes, spare)?;
+        self.put_memory(&mut b, at, bytes).inspect_err(|_| b.join(at, bytes)).ok()?;
+        Some(at)
+    }
+
     /// Memory stands behind these bytes until it is given back ([`Self::leave_memory`], once for each time).
     pub(super) fn back(&self, at: u64, bytes: u64) -> Result<(), String> {
         self.put_memory(&mut self.lock(), at, bytes)
@@ -226,7 +266,11 @@ impl Field {
             if of.memory {
                 for n in blocks_of(at, bytes) {
                     b.blocks[n].pieces -= 1;
-                    if b.blocks[n].pieces == 0 && !self.stays {
+                    if b.blocks[n].pieces == 0 {
+                        if self.stays {
+                            // (These may wait for hours: each block once.)
+                            b.empty.retain(|e| e.1 as usize != n);
+                        }
                         b.empty.push_back((now, n as u32, Instant::now()));
                     }
                 }
@@ -236,7 +280,7 @@ impl Field {
             }
         }
         let mut freed = Vec::new();
-        while b.empty.front().is_some_and(|&(since, _, at)| since + KEPT <= now || card::is_done_with(at)) {
+        while b.empty.front().is_some_and(|&(since, _, at)| goes(self.stays, card::short(), idle(since, at.elapsed(), now), || card::is_done_with(at))) {
             let (since, n, _) = b.empty.pop_front().expect("just seen");
             // (Used again since: if it ran empty again, that is written down behind this one.)
             let again = b.empty.iter().any(|&(later, m, _)| m == n && later > since);
@@ -264,14 +308,9 @@ impl Field {
         (b.taken, b.backed * BLOCK)
     }
 
-    /// Backed heaps of this field, to reclaim residency when Windows leaves them outside the card.
-    pub(super) fn pageables(&self) -> Vec<(ID3D12Pageable, u64)> {
-        use windows::core::Interface;
-        self.lock()
-            .blocks
-            .iter()
-            .filter_map(|b| b.heap.as_ref().and_then(|h| h.cast::<ID3D12Pageable>().ok()).map(|p| (p, BLOCK)))
-            .collect()
+    /// Bytes of memory that were given back and wait until no list can use them any more ([`FRAMES`]).
+    pub(super) fn leaving(&self) -> u64 {
+        self.lock().leaving.iter().filter(|piece| piece.3.memory).map(|piece| piece.2).sum()
     }
 
     /// The buffer itself, for copies.
@@ -289,6 +328,16 @@ impl Field {
 mod tests {
     use super::*;
     use crate::render::testgpu::Gpu;
+
+    #[test]
+    fn memory_that_stays_goes_when_the_card_is_short_and_nobody_came_for_it_in_a_while() {
+        for (short, idle, gone) in [(false, false, false), (false, true, false), (true, false, false), (true, true, true)] {
+            assert_eq!(goes(true, short, idle, || true), gone, "{short} {idle}");
+        }
+        let long = |frames, seconds| idle(1000, Duration::from_secs(seconds), 1000 + frames);
+        assert!(long(KEPT, 0) && long(20, 5) && !long(20, 4) && !long(FRAMES - 1, 60));
+        assert!(goes(false, false, true, || false) && goes(false, false, false, || true) && !goes(false, false, false, || false));
+    }
 
     #[test]
     fn pieces_have_memory_and_are_dealt_out_again_later() {
@@ -309,8 +358,10 @@ mod tests {
         f.leave(b, TILE, 10);
         f.leave(a, 100, 10);
         f.frame(9 + FRAMES);
+        assert_eq!(f.leaving(), 256 + TILE);
         assert_eq!(f.take(8).unwrap(), 512 + TILE + BLOCK);
         f.frame(10 + FRAMES);
+        assert_eq!(f.leaving(), 0);
         assert_eq!(f.take(256 + TILE).unwrap(), 0);
         // The last tile is nobody's, and what does not fit is refused.
         assert!(f.take(64 << 20).is_err());

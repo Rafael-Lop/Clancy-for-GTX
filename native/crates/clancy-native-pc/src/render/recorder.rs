@@ -910,7 +910,7 @@ impl Recorder {
         self.calls = 0;
         self.sets = Default::default();
         self.fixed = Fixed::default();
-        self.vrs_cache.target_size = None;
+        self.vrs_cache.target = None;
         self.vertices.clear();
         self.state = 0;
         self.rest.has(None);
@@ -1095,15 +1095,19 @@ impl Recorder {
     pub(crate) fn texture_barrier(&mut self, layouts: [u32; 2], object: usize, sub: [u32; 6]) {
         const WRITTEN: u32 = 3;
         let [before, after] = layouts;
-        // What a copy or shaders wrote, without a change of our layout to wait for it. (And a copy over what is still being read: both are the same
-        // layout of ours.)
-        if matches!(before, WRITTEN | 8 | 10) || matches!(after, 8 | 10) {
+        let is_copy = matches!(before, 8 | 10) || matches!(after, 8 | 10);
+        if is_copy {
             self.tracker.memory();
         }
         if let Some(tex) = self.r.texture(object, after == WRITTEN) {
             // (Targets become ones when they are bound.)
             let target = matches!(after, 2 | 4);
-            self.tracker.state(&tex, Range::of_barrier(sub, &tex), after == WRITTEN, self.open.is_some() && !target);
+            let left_written = self.tracker.state(&tex, Range::of_barrier(sub, &tex), after == WRITTEN, self.open.is_some() && !target);
+            if !is_copy && before == WRITTEN && !(after != WRITTEN && !target && left_written) {
+                self.tracker.uav_memory();
+            }
+        } else if !is_copy && before == WRITTEN {
+            self.tracker.uav_memory();
         }
     }
 

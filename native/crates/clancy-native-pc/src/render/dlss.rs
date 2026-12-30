@@ -732,6 +732,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             if let Some(color_res) = a {
                 let c_fmt = super::passes::plain(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(color.view_format(0, false, 0).unwrap_or(color.format) as i32));
                 let v_fmt = super::passes::plain(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(vectors.view_format(0, false, 0).unwrap_or(vectors.format) as i32));
+                let d_fmt = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(depth.view_format(0, false, 0).unwrap_or(depth.format) as i32);
                 super::vrs::update(
                     &renderer.device,
                     list,
@@ -742,6 +743,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
                         render,
                         vectors: c.map(|v| (v, v_fmt, area)),
                         vectors_scale: said.vectors_scale,
+                        depth: Some((&depth.resource, d_fmt, [depth.title.width as u32, depth.title.height])),
                         hdr,
                     },
                 );
@@ -770,6 +772,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
             read.iter().map(|t| &t.resource).chain(clean.iter().flatten()).for_each(|t| turn(list, t, Is::Home, Is::Read));
             let c_fmt = super::passes::plain(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(color.view_format(0, false, 0).unwrap_or(color.format) as i32));
             let v_fmt = super::passes::plain(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(vectors.view_format(0, false, 0).unwrap_or(vectors.format) as i32));
+            let d_fmt = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(depth.view_format(0, false, 0).unwrap_or(depth.format) as i32);
             super::vrs::update(
                 &renderer.device,
                 list,
@@ -780,6 +783,7 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
                     render,
                     vectors: Some((clean[1].as_ref().unwrap_or(&vectors.resource), v_fmt, area)),
                     vectors_scale: said.vectors_scale,
+                    depth: Some((&depth.resource, d_fmt, [depth.title.width as u32, depth.title.height])),
                     hdr,
                 },
             );
@@ -829,8 +833,10 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
         if super::vrs::mode().is_adaptive() {
             let c_fmt = super::passes::plain(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(color.view_format(0, false, 0).unwrap_or(color.format) as i32));
             let v_fmt = super::passes::plain(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(vectors.view_format(0, false, 0).unwrap_or(vectors.format) as i32));
+            let d_fmt = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(depth.view_format(0, false, 0).unwrap_or(depth.format) as i32);
             turn(list, seen[0], Is::Home, Is::Read);
             turn(list, seen[1], Is::Home, Is::Read);
+            turn(list, &depth.resource, Is::Home, Is::Read);
             super::vrs::update(
                 &renderer.device,
                 list,
@@ -841,9 +847,11 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
                     render,
                     vectors: Some((seen[1], v_fmt, area)),
                     vectors_scale: said.vectors_scale,
+                    depth: Some((&depth.resource, d_fmt, [depth.title.width as u32, depth.title.height])),
                     hdr,
                 },
             );
+            turn(list, &depth.resource, Is::Read, Is::Home);
             turn(list, seen[0], Is::Read, Is::Home);
             turn(list, seen[1], Is::Read, Is::Home);
         }
@@ -912,7 +920,8 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
                     if motion.is_some() {
                         map.resource(c"DLSSD.SpecularHitDistance", std::ptr::null_mut());
                     }
-                    // (Nothing in a picture without people: the one before must not stay.)
+                    // (Nothing unless it was asked for: with it the library smooths the detail of skin away, see `rr/skin.rs`. Nothing in a picture without
+                    // people either: the one before must not stay.)
                     let skin = rr::skin(render, renderer.space.frames());
                     map.resource(c"DLSSD.ScreenSpaceSubsurfaceScatteringGuide", skin.as_ref().map_or(std::ptr::null_mut(), |s| s.as_raw()));
                     let (of_world, projection) = (found.view.of_world(), found.view.projection);

@@ -16,7 +16,7 @@ use super::super::passes::{self, Is, Pass};
 use super::*;
 
 /// How many it makes to a frame.
-pub(super) const MOST: u32 = 1;
+pub(in crate::render) const MOST: u32 = 1;
 pub(super) const PART: &str = "amd_fidelityfx_framegeneration_dx12.dll";
 
 /// The version that makes the pictures between. (The upscaler has its own.)
@@ -171,6 +171,19 @@ pub(in super::super) struct Generation {
     distances: Mutex<Distances>,
 }
 
+/// `CLANCY_FSR_SHADOW_HACK=1`: re-enables the per-pixel vertical car-shadow motion-vector override in `earlier_depth.hlsl`.
+/// Off by default: at 17–30 native FPS on textured roads and angled shadows it writes discontinuous `depth_out = depth`
+/// patches that FSR 3.1.6 nearest-depth dilation expands into 16x16/32x32 blocky squares behind driving vehicles.
+/// Depth reprojection (`still ? was_depth : depth`) always stays active so no duplicate tailgate appears on the road.
+fn shadow_hack_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("CLANCY_FSR_SHADOW_HACK")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+    })
+}
+
 /// A frame's depth as the camera of the frame before saw it, which is what the library takes it for (`shaders/earlier_depth.hlsl`): with a frame's
 /// own, the back of a car that drives on is drawn once more on the road that has just come out from under it.
 #[derive(Default)]
@@ -181,6 +194,8 @@ struct Distances {
     /// The picture of the frame before, by size and format, and whether the last frame left one.
     pictures: Vec<([u32; 2], DXGI_FORMAT, ID3D12Resource)>,
     left: Option<usize>,
+    /// Legacy opt-in vertical car-shadow motion-vector override (`CLANCY_FSR_SHADOW_HACK=1`).
+    shadow_hack: bool,
     /// None are to be had.
     broken: bool,
 }
@@ -227,7 +242,12 @@ impl Distances {
         // SAFETY: a plain question.
         let shown = unsafe { picture.GetDesc() };
         let of = ([shown.Width as u32, shown.Height], shown.Format);
-        let before = self.left.take().map(|i| &self.pictures[i]).filter(|p| (p.0, p.1) == of);
+        let before = if self.shadow_hack {
+            self.left.take().map(|i| &self.pictures[i]).filter(|p| (p.0, p.1) == of)
+        } else {
+            self.left = None;
+            None
+        };
         let mut words = words.to_vec();
         if before.is_some() {
             words[22..].copy_from_slice(&of.0);
@@ -361,7 +381,14 @@ impl Generation {
         if said != 0 || context.is_null() {
             return Err(format!("FSR refuses {of:?}, marks {marks:#x} ({said})"));
         }
-        let made = Generation { library, context: context as usize, format: of.format, size: of.size, next: AtomicU64::new(0), distances: Mutex::default() };
+        let made = Generation {
+            library,
+            context: context as usize,
+            format: of.format,
+            size: of.size,
+            next: AtomicU64::new(0),
+            distances: Mutex::new(Distances { shadow_hack: shadow_hack_enabled(), ..Default::default() }),
+        };
         let (mut provider, mut bytes) = (Provider { header: alone(PROVIDER), id: 0, name: std::ptr::null() }, [0u64; 2]);
         let mut memory = Memory { header: alone(MEMORY), bytes: &mut bytes };
         // SAFETY: the context just made, and places for the answers.
@@ -410,7 +437,11 @@ impl Generation {
             distances.left = None;
         }
         let made = words.map(|words| distances.record(list, copies, work.picture, &words, said.render)).transpose();
-        let made = made.and_then(|made| distances.keep(list, work.picture).map(|()| made));
+        let made = if distances.shadow_hack {
+            made.and_then(|made| distances.keep(list, work.picture).map(|()| made))
+        } else {
+            made
+        };
         distances.broken = made.is_err();
         made.inspect_err(|why| tracing::warn!("frame generation: FSR gets each frame's depth and movements as they are from now on: {why}")).ok().flatten()
     }

@@ -74,20 +74,32 @@ pub(crate) fn beside() -> bool {
 /// Windows moves out what it likes then. On a player's card of 8 GB it was what the rays walk through, 384 MiB of it with 175 too many in use: three
 /// passes took 255 ms of each frame, and as nothing of ours ever went, that stayed so for as long as the player looked on.
 static OVER: AtomicBool = AtomicBool::new(false);
+/// By so much more than there is room for. (Windows goes on for a while then: in players' logs from three PCs it moved something out in 1 look of 20 up to
+/// 256 MiB over, at 28 fps, in 1 of 3 from there to 512, at 6 fps, and in 9 of 10 beyond.)
+const MARGIN: u64 = 64 << 20;
 /// It has to stay so for this long. (Every scene that begins goes over for a moment.)
 const LASTS: Duration = Duration::from_secs(3);
+/// By so much more than there is room for Windows does not wait either: for this long then. (Players' cards of 8 GB went over by 400 MiB and more in a
+/// second, with the map or the binoculars; what it moved out in the next ones never came back, and the light took 100 ms of each frame from then on.)
+pub(super) const FAR: u64 = 256 << 20;
+const LASTS_FAR: Duration = Duration::from_millis(500);
 /// It is over when there has been so much room for a while.
 const ROOMY: u64 = 1 << 30;
 const ROOMY_LASTS: Duration = Duration::from_secs(20);
-/// So much is left free under the limit meanwhile: less than with [`set_beside`], for every texture out there costs time too.
-const CLOSE: u64 = 256 << 20;
+/// So much is left free under the limit meanwhile: less than with [`set_beside`], for every texture out there costs time too. (What
+/// the engine draws into comes at once, 170 MiB in a player's log: that ends 106 over, which Windows bears ([`MARGIN`]). With 192 MiB free 3 % of the frames a second
+/// went to textures read over the bus. New structures for rays wait for their turn ([`super::rays_turns`]).)
+const CLOSE: u64 = 64 << 20;
+/// Of that, a texture that has just come and is read much may have so much until the next look, when others leave for it. (Two heaps.)
+const LENT: i64 = 32 << 20;
 /// What counts least on the card ([`super::stale`]) goes before anything of the picture does, so it is as good as free: that much less than [`CLOSE`] has to be.
 /// So much stays free all the same, for what comes between two looks.
 const CLOSEST: u64 = 64 << 20;
 static BEHIND: AtomicU64 = AtomicU64::new(0);
 /// Unasked, textures come back as soon as there is room for them and so much more. (A card of 8 GB never has the gigabyte free that those wait for who
-/// asked to have them there. A player's had 276 MiB of them beside it with 500 free, for the rest of the session, 672 later, and drew 11 to 20 fps.)
-const COMFORT_CLOSE: i64 = 128 << 20;
+/// asked to have them there. A player's had 276 MiB of them beside it with 500 free, for the rest of the session, 672 later, and drew 11 to 20 fps. They come one heap of 16 MiB after the other, with a look at the room before each: what
+/// is asked for besides only has to be more than what comes and goes from one second to the next.)
+const COMFORT_CLOSE: i64 = 64 << 20;
 
 /// So many bytes on the card count least.
 pub(super) fn set_behind(bytes: u64) {
@@ -104,6 +116,15 @@ pub(super) fn comfort(asked: i64) -> i64 {
     comfort_by(asked, BESIDE.load(Relaxed), OVER.load(Relaxed))
 }
 
+/// How far a texture that has just come and is read much may go below what is to stay free ([`LENT`]). Who asked for more room gets all of it.
+pub(super) fn lent() -> i64 {
+    lent_by(BESIDE.load(Relaxed), OVER.load(Relaxed))
+}
+
+fn lent_by(asked: bool, over: bool) -> i64 {
+    if over && !asked { LENT } else { 0 }
+}
+
 fn comfort_by(most: i64, asked: bool, over: bool) -> i64 {
     if over && !asked { comfort_close() } else { most }
 }
@@ -118,7 +139,8 @@ pub(super) struct Fullness {
 impl Fullness {
     /// `used` bytes of a limit of `room`, now. Whether textures are to go beside the card.
     fn step(&mut self, [used, room]: [u64; 2], now: Instant) -> bool {
-        let (turns, lasts) = if self.over { (used + roomy_margin() <= room, ROOMY_LASTS) } else { (used > room, LASTS) };
+        let far = used > room + FAR;
+        let (turns, lasts) = if self.over { (used + roomy_margin() <= room, ROOMY_LASTS) } else { (used > room + MARGIN, if far { LASTS_FAR } else { LASTS }) };
         if !turns {
             self.since = None;
         } else if now.saturating_duration_since(*self.since.get_or_insert(now)) >= lasts {
@@ -206,11 +228,16 @@ mod tests {
         const MIB: u64 = 1 << 20;
         let (mut card, begins) = (Fullness::default(), Instant::now());
         let mut at = |used: u64, second: u64| card.step([used * MIB, 7219 * MIB], begins + Duration::from_secs(second));
-        assert!(!at(7219, 0) && !at(7219, 60), "full is not too full");
+        assert!(!at(7219, 0) && !at(7219, 30), "full is not too full");
+        assert!(!at(7283, 31) && !at(7283, 60), "nor is a little over");
         assert!(!at(7394, 61) && !at(7394, 63));
         assert!(!at(7000, 64) && !at(7394, 65) && !at(7394, 67), "it passed: anew");
         assert!(at(7394, 68));
         assert!(at(6900, 100) && at(6900, 200), "it only just fits");
+        // Far over it does not wait so long.
+        let mut far = Fullness::default();
+        let mut soon = |used: u64, ms: u64| far.step([used * MIB, 7219 * MIB], begins + Duration::from_millis(ms));
+        assert!(!soon(7600, 0) && !soon(7600, 400) && !soon(7000, 450) && !soon(7600, 500) && !soon(7600, 900) && soon(7600, 1000));
         assert!(at(6000, 201) && at(6000, 220));
         assert!(!at(6000, 221));
     }
@@ -219,7 +246,7 @@ mod tests {
     fn unasked_no_more_goes_than_has_to() {
         const MIB: i64 = 1 << 20;
         let memory = [7394 << 20, 7219 << 20];
-        assert_eq!(left_by(memory, 0, false, true) / MIB, -431);
+        assert_eq!(left_by(memory, 0, false, true) / MIB, -239);
         assert!(left_by(memory, 0, true, true) < left_by(memory, 0, false, true), "who asks for it gets more room");
         assert_eq!(left_by(memory, 0, false, false), left(memory));
     }
@@ -230,10 +257,12 @@ mod tests {
         // A player's RX 7600 while it drew 13 fps.
         let memory = [6170 * MIB, 6426 * MIB];
         let left = |behind: u64| left_by(memory, behind * MIB, false, true) / MIB as i64;
-        assert_eq!([0, 100, 192, 278, 5000].map(left), [0, 100, 192, 192, 192]);
+        assert_eq!([0, 100, 128, 278, 5000].map(left), [192; 5]);
         assert_eq!(left_by(memory, 278 * MIB, true, true), left_by(memory, 0, true, true), "who asks for more room gets it");
         // They come back unasked sooner than for those who asked.
         assert_eq!([(false, true), (true, true), (true, false), (false, false)].map(|(asked, over)| comfort_by(7, asked, over)), [COMFORT_CLOSE, 7, 7, 7]);
+        assert_eq!([(false, true), (true, true), (true, false), (false, false)].map(|(asked, over)| lent_by(asked, over)), [LENT, 0, 0, 0]);
+        const { assert!((LENT as u64) < CLOSEST) };
     }
 
     #[test]

@@ -14,7 +14,7 @@
 //! and it is right for every case. It costs this card 1 us, and no less with fewer stages. What does count is that a texture's barrier says
 //! exactly what is done in the layout it is written in ([`Layout::uses`]): "anything by anybody" on both sides took 2.6 us instead of a half
 //! (measured in `barriers_cost.rs`), and there are some hundred in a frame.
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
@@ -54,6 +54,14 @@ impl Layout {
     /// Who does something with a texture in this layout, and what.
     fn uses(self) -> (D3D12_BARRIER_SYNC, D3D12_BARRIER_ACCESS) {
         match self {
+            Layout::Home if exact_barriers() => (
+                D3D12_BARRIER_SYNC(D3D12_BARRIER_SYNC_ALL_SHADING.0 | D3D12_BARRIER_SYNC_COPY.0),
+                D3D12_BARRIER_ACCESS(
+                    D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0
+                        | D3D12_BARRIER_ACCESS_COPY_SOURCE.0
+                        | D3D12_BARRIER_ACCESS_COPY_DEST.0,
+                ),
+            ),
             Layout::Home | Layout::Open => (D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_ACCESS_COMMON),
             Layout::Written => (
                 D3D12_BARRIER_SYNC(D3D12_BARRIER_SYNC_ALL_SHADING.0 | D3D12_BARRIER_SYNC_CLEAR_UNORDERED_ACCESS_VIEW.0),
@@ -66,6 +74,41 @@ impl Layout {
                 D3D12_BARRIER_ACCESS(D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ.0 | D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0),
             ),
         }
+    }
+}
+
+/// Whether exact Enhanced Barrier scopes are enabled (default `true`; `CLANCY_GTX_EXACT_BARRIERS=0|off|false` restores `SYNC_ALL/COMMON`).
+fn exact_barriers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !std::env::var("CLANCY_GTX_EXACT_BARRIERS")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    })
+}
+
+/// Scope of a pending global memory barrier.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Memory {
+    #[default]
+    None,
+    /// Only UAV writes need to be ordered before subsequent shading / copies / indirect executes.
+    Uav,
+    /// Full `SYNC_ALL / ACCESS_COMMON` fence for list boundaries, copies, or explicit engine memory barriers.
+    All,
+}
+
+impl Memory {
+    fn is_some(self) -> bool {
+        self != Memory::None
+    }
+
+    fn raise(&mut self, other: Memory) {
+        *self = match (*self, other) {
+            (Memory::All, _) | (_, Memory::All) => Memory::All,
+            (Memory::Uav, _) | (_, Memory::Uav) => Memory::Uav,
+            _ => Memory::None,
+        };
     }
 }
 
@@ -239,23 +282,36 @@ fn barrier(resource: usize, near: bool, from: Layout, to: Layout, range: Option<
 }
 
 /// One call's barriers: everything written so far is seen (`memory`), and these layouts change.
-fn put(list: &ID3D12GraphicsCommandList7, memory: bool, textures: &[D3D12_TEXTURE_BARRIER]) -> bool {
-    if !memory && textures.is_empty() {
+fn put(list: &ID3D12GraphicsCommandList7, memory: Memory, textures: &[D3D12_TEXTURE_BARRIER]) -> bool {
+    if !memory.is_some() && textures.is_empty() {
         return false;
     }
-    let all = D3D12_GLOBAL_BARRIER {
-        SyncBefore: D3D12_BARRIER_SYNC_ALL,
-        SyncAfter: D3D12_BARRIER_SYNC_ALL,
-        AccessBefore: D3D12_BARRIER_ACCESS_COMMON,
-        AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
+    let global_barrier = match memory {
+        Memory::Uav => D3D12_GLOBAL_BARRIER {
+            SyncBefore: D3D12_BARRIER_SYNC(D3D12_BARRIER_SYNC_ALL_SHADING.0 | D3D12_BARRIER_SYNC_CLEAR_UNORDERED_ACCESS_VIEW.0),
+            SyncAfter: D3D12_BARRIER_SYNC(D3D12_BARRIER_SYNC_ALL_SHADING.0 | D3D12_BARRIER_SYNC_COPY.0 | D3D12_BARRIER_SYNC_EXECUTE_INDIRECT.0),
+            AccessBefore: D3D12_BARRIER_ACCESS_UNORDERED_ACCESS,
+            AccessAfter: D3D12_BARRIER_ACCESS(
+                D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0
+                    | D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0
+                    | D3D12_BARRIER_ACCESS_COPY_SOURCE.0
+                    | D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT.0,
+            ),
+        },
+        _ => D3D12_GLOBAL_BARRIER {
+            SyncBefore: D3D12_BARRIER_SYNC_ALL,
+            SyncAfter: D3D12_BARRIER_SYNC_ALL,
+            AccessBefore: D3D12_BARRIER_ACCESS_COMMON,
+            AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
+        },
     };
     let group = |kind, n, anonymous| D3D12_BARRIER_GROUP { Type: kind, NumBarriers: n, Anonymous: anonymous };
-    let global = group(D3D12_BARRIER_TYPE_GLOBAL, 1, D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &all });
+    let global = group(D3D12_BARRIER_TYPE_GLOBAL, 1, D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &global_barrier });
     let texture = group(D3D12_BARRIER_TYPE_TEXTURE, textures.len() as u32, D3D12_BARRIER_GROUP_0 { pTextureBarriers: textures.as_ptr() });
     let groups = [global, texture];
     // SAFETY: the arrays live for the call, the textures in the tracker's states.
     unsafe {
-        match (memory, !textures.is_empty()) {
+        match (memory.is_some(), !textures.is_empty()) {
             (true, true) => list.Barrier(&groups),
             (true, false) => list.Barrier(&groups[..1]),
             (false, true) => list.Barrier(&groups[1..]),
@@ -271,7 +327,7 @@ pub(crate) fn lay_open(list: &ID3D12GraphicsCommandList7, tex: &Tex, open: bool)
         return;
     }
     let (from, to) = if open { (Layout::Home, Layout::Open) } else { (Layout::Open, Layout::Home) };
-    put(list, false, &[barrier(windows::core::Interface::as_raw(&tex.resource) as usize, true, from, to, None)]);
+    put(list, Memory::None, &[barrier(windows::core::Interface::as_raw(&tex.resource) as usize, true, from, to, None)]);
 }
 
 /// Copies the parts of a texture whose twins take over, or give back.
@@ -344,7 +400,7 @@ pub(crate) struct Tracker {
     settled: bool,
     pending: Pending,
     /// What was written before must be seen by what comes.
-    memory: bool,
+    memory: Memory,
     /// Scratch lists of barriers, kept between emits.
     before: Vec<D3D12_TEXTURE_BARRIER>,
     after: Vec<D3D12_TEXTURE_BARRIER>,
@@ -353,8 +409,8 @@ pub(crate) struct Tracker {
 
 impl Tracker {
     /// Changes the layout of a part: one barrier where all of it was in one layout, else one for each subresource.
-    /// Read the engine requests separately from the current layouts being changed.
-    fn turn(pending: &mut Pending, memory: &mut bool, state: &mut State, range: Range, to: impl Fn(&[Layout], usize) -> Layout) {
+    /// Returns `true` if every subresource in `range` transitioned out of `Layout::Written` without canceling out.
+    fn turn(pending: &mut Pending, memory: &mut Memory, state: &mut State, range: Range, to: impl Fn(&[Layout], usize) -> Layout) -> bool {
         let [mips, slices, _] = shape(&state.tex);
         let resource = windows::core::Interface::as_raw(&state.tex.resource) as usize;
         // Clancy for GTX: only materialize lazy depth UAV twins when a transition actually enters or leaves Layout::Written!
@@ -367,7 +423,7 @@ impl Tracker {
         };
         let (of, near) = ([mips, slices], state.tex.near);
         let mut each = range.each(mips, slices);
-        let Some(first) = each.next() else { return };
+        let Some(first) = each.next() else { return false };
         state.wrote |= range.each(mips, slices).any(|i| !matches!(to(&state.want, i), Layout::Home | Layout::Open));
         let (from, target) = (state.now[first], to(&state.want, first));
         let alike = each.all(|i| state.now[i] == from && to(&state.want, i) == target);
@@ -375,19 +431,31 @@ impl Tracker {
             if from != target {
                 let whole = range == Range::whole(&state.tex);
                 let twins = get_twins(from, target);
-                *memory |= pending.push(Change { resource, near, twins, of, from, to: target, range: (!whole).then_some(range) });
+                let canceled = pending.push(Change { resource, near, twins, of, from, to: target, range: (!whole).then_some(range) });
+                if canceled {
+                    memory.raise(Memory::All);
+                }
                 range.each(mips, slices).for_each(|i| state.now[i] = target);
+                return !canceled && from == Layout::Written && target == Layout::Home;
             }
-            return;
+            return false;
         }
+        let mut all_left_written = true;
         for i in range.each(mips, slices) {
             let (from, to) = (state.now[i], to(&state.want, i));
             if from != to {
                 let twins = get_twins(from, to);
-                *memory |= pending.push(Change { resource, near, twins, of, from, to, range: Some(Range::one(i as u32, mips, slices)) });
+                let canceled = pending.push(Change { resource, near, twins, of, from, to, range: Some(Range::one(i as u32, mips, slices)) });
+                if canceled {
+                    memory.raise(Memory::All);
+                }
                 state.now[i] = to;
+                all_left_written &= !canceled && from == Layout::Written && to == Layout::Home;
+            } else {
+                all_left_written = false;
             }
         }
+        all_left_written
     }
 
     fn entry(&mut self, tex: &Arc<Tex>) -> &mut State {
@@ -400,25 +468,34 @@ impl Tracker {
 
     /// The engine says how a part of a texture is used from here on: shaders write it, or not. `now`: the change is due (a list of ours is
     /// being recorded, and it is no target the part becomes, which binding it sees to).
-    pub(crate) fn state(&mut self, tex: &Arc<Tex>, range: Range, written: bool, now: bool) {
+    /// Returns `true` if every subresource in `range` emitted a `Written -> Home` transition (so a redundant global UAV barrier can be skipped).
+    pub(crate) fn state(&mut self, tex: &Arc<Tex>, range: Range, written: bool, now: bool) -> bool {
         let to = if written && tex.written() { Layout::Written } else { Layout::Home };
         if to == Layout::Home && !self.states.contains_key(&tex.id) {
-            return;
+            return false;
         }
         let [mips, slices, _] = shape(tex);
         let state = self.entry(tex);
         range.each(mips, slices).for_each(|i| state.want[i] = to);
-        if now {
-            Self::turn(&mut self.pending, &mut self.memory, self.states.get_mut(&tex.id).expect("just there"), range, |_, _| to);
-        }
+        let left_written = if now {
+            Self::turn(&mut self.pending, &mut self.memory, self.states.get_mut(&tex.id).expect("just there"), range, |_, _| to)
+        } else {
+            false
+        };
         if self.bound.iter().any(|b| b.tex.id == tex.id) {
             self.settled = false;
         }
+        left_written
     }
 
     /// What was written before is seen by what comes.
     pub(crate) fn memory(&mut self) {
-        self.memory = true;
+        self.memory.raise(Memory::All);
+    }
+
+    /// Shader UAV writes before must be seen by subsequent shading / copies / indirect draws.
+    pub(crate) fn uav_memory(&mut self) {
+        self.memory.raise(if exact_barriers() { Memory::Uav } else { Memory::All });
     }
 
     /// The next draw's targets. (Told again for every draw: nothing to do as long as they are the same and nothing moved them.)
@@ -504,7 +581,7 @@ impl Tracker {
 
     /// A list begins: what the engine said of textures in this segment holds for it too.
     pub(crate) fn enter(&mut self) {
-        self.memory = true;
+        self.memory = Memory::All;
         self.settled = false;
         debug_assert!(self.pending.changes.is_empty());
         for state in self.states.values_mut() {
@@ -521,7 +598,7 @@ impl Tracker {
         let written = self.written();
         self.bound.clear();
         self.settled = false;
-        self.memory = true;
+        self.memory = Memory::All;
         for state in self.states.values_mut() {
             let whole = Range::whole(&state.tex);
             Self::turn(&mut self.pending, &mut self.memory, state, whole, |_, _| Layout::Home);
@@ -534,7 +611,7 @@ impl Tracker {
         self.pending.changes.clear();
         self.pending.before.clear();
         self.pending.batch = 0;
-        self.memory = false;
+        self.memory = Memory::None;
     }
 
     /// The textures that left home in this segment.
@@ -556,15 +633,15 @@ impl Tracker {
 
     /// Whether there are barriers that wait.
     pub(crate) fn waits(&self) -> bool {
-        self.memory || !self.pending.changes.is_empty()
+        self.memory.is_some() || !self.pending.changes.is_empty()
     }
 
     /// Puts the barriers that wait into the list.
     pub(crate) fn emit(&mut self, list: &ID3D12GraphicsCommandList7) {
         if self.pending.changes.is_empty() {
-            if self.memory {
-                self.counts.emitted += u64::from(put(list, true, &[]));
-                self.memory = false;
+            if self.memory.is_some() {
+                self.counts.emitted += u64::from(put(list, self.memory, &[]));
+                self.memory = Memory::None;
                 self.pending.before.clear();
                 self.pending.batch = 0;
             }
@@ -601,17 +678,24 @@ impl Tracker {
                 }
             }
             let hands = of.iter().filter(|c| c.hands_over()).count() as u64;
-            self.counts.emitted += u64::from(put(list, self.memory && n == 0 || hands != 0, &before));
+            let mem = if hands != 0 {
+                Memory::All
+            } else if n == 0 {
+                self.memory
+            } else {
+                Memory::None
+            };
+            self.counts.emitted += u64::from(put(list, mem, &before));
             if hands != 0 {
                 of.iter().filter(|c| c.hands_over()).for_each(|c| hand_over(list, c));
                 self.counts.handed += hands;
-                self.counts.emitted += u64::from(put(list, true, &after));
+                self.counts.emitted += u64::from(put(list, Memory::All, &after));
             }
         }
         self.before = before;
         self.after = after;
         self.counts.textures += changes.len() as u64;
-        self.memory = false;
+        self.memory = Memory::None;
         self.pending.batch = 0;
     }
 }
@@ -742,7 +826,7 @@ mod tests {
         assert_eq!(t.counts.entered, 1);
         t.segment();
         t.enter();
-        assert!(t.pending.changes.is_empty() && t.memory);
+        assert!(t.pending.changes.is_empty() && t.memory == Memory::All);
         // Without a list only the wish is noted.
         t.state(&colour, level(3), true, false);
         assert!(t.pending.changes.is_empty());

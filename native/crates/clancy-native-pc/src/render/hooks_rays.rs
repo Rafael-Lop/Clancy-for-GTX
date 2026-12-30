@@ -32,6 +32,19 @@ pub(super) mod place {
     /// The most of those bytes, and how many of them wait to be given back.
     pub(crate) const BYTES_MOST: usize = 0x842_07F0;
     pub(crate) const BYTES_GOING: usize = 0x842_0800;
+    /// The five places that take the latter from the former, each of seven bytes, before they look whether one more fits ([`keep_room`](super::keep_room)).
+    pub(crate) const GOING_TAKEN_OFF: [(usize, [u8; 7]); 5] = [
+        (0x29_1FE7, [0x4C, 0x2B, 0x15, 0x12, 0xE8, 0x18, 0x08]),
+        (0x29_385E, [0x48, 0x2B, 0x0D, 0x9B, 0xCF, 0x18, 0x08]),
+        (0x4EE_1547, [0x48, 0x2B, 0x15, 0xB2, 0xF2, 0x53, 0x03]),
+        (0x503_C7D9, [0x48, 0x2B, 0x15, 0x20, 0x40, 0x3E, 0x03]),
+        (0x4EE_28F6, [0x48, 0x2B, 0x15, 0x03, 0xDF, 0x53, 0x03]),
+    ];
+    /// Where the engine asks of a structure of a file that is new in the frame whether its geometry comes with it; it is counted among the new ones then, if
+    /// there may be one more. (What the engine makes itself is counted there too, but goes past this call.) And the function that answers.
+    pub(crate) const COMES_WITH: usize = 0x29_301D;
+    pub(crate) const COMES_WITH_CALL: [u8; 5] = [0xE8, 0xCE, 0x5E, 0x07, 0x00];
+    pub(crate) const HAS_GEOMETRY: usize = 0x30_8EF0;
 }
 
 slots! { O_MEMORY O_MEMORY_BACK O_FILE O_GONE O_STRETCH }
@@ -39,6 +52,16 @@ slots! { O_MEMORY O_MEMORY_BACK O_FILE O_GONE O_STRETCH }
 thread_local! {
     /// The engine takes the stretch it deals out by itself.
     static STRETCH: Cell<bool> = const { Cell::new(false) };
+    /// What became of the new structure of a file the engine is at ([`comes_with`]).
+    static TURN: Cell<Option<Turn>> = const { Cell::new(None) };
+}
+
+/// Whether a new structure of a file comes into the frame.
+#[derive(Clone, Copy)]
+enum Turn {
+    Comes,
+    /// It does not. So many new ones may be in a frame, which the engine is not to know until it is done with this one.
+    Waits(u32),
 }
 
 fn put<T>(at: usize, value: T) {
@@ -111,14 +134,34 @@ pub(in crate::render) extern "system" fn sizes(_: usize, description: usize, _: 
 extern "system" fn of_file(
     a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64, i: u64, j: u64, k: u64, l: u64, m: u64, n: u64, o: u64, p: u64, q: u64, r: u64, s: u64, t: u64, u: u64,
 ) -> usize {
+    // SAFETY: the engine's variables, on the thread that fills them.
+    let before = STATE.get().map(|s| unsafe { s.used() });
     let entry = original!(
         O_FILE,
         fn(u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64, u64) -> usize,
         a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r, s, t, u
     );
+    if let Some((s, before)) = STATE.get().zip(before) {
+        // SAFETY: as above.
+        unsafe { s.turned(before, entry) };
+    }
     // SAFETY: an entry of the engine's, which this thread has just written.
     listening("a file's structure", |s| unsafe { s.of_file(entry) });
     entry
+}
+
+/// Whether a file's structure that is new in the frame comes with its geometry. One that is to wait for a later frame finds that there may be no new ones in
+/// this one: the engine leaves it out as it does with those above its own limit, before it has written anything down of it.
+extern "system" fn comes_with(file: usize) -> u8 {
+    let Some(s) = STATE.get() else { return 0 };
+    // SAFETY: the engine's own function, with what the engine asks it; its variables, on the thread that fills them.
+    unsafe {
+        let with = std::mem::transmute::<usize, extern "system" fn(usize) -> u8>(s.base + place::HAS_GEOMETRY)(file);
+        if with != 0 {
+            s.takes_turns(file);
+        }
+        with
+    }
 }
 
 /// Structures nobody uses any more are given back, list by list.
@@ -144,6 +187,11 @@ extern "system" fn bytes_copied(to: usize, from: usize, bytes: usize) -> usize {
         unsafe { std::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, bytes) };
     }
     to
+}
+
+/// The bytes the engine counts of an entry in each frame it is in: those of a file's structure, if it has one, and those of the engine's own beside it.
+fn counted_as(of_file: u64, bytes: u32, own: u64) -> u64 {
+    (if of_file != 0 { bytes.into() } else { 0 }) + (own & 0xffff_ffff_ffff)
 }
 
 /// An instance's flags for the API, from the engine's: seen from both sides, or which side is the front; nothing or everything of it is
@@ -173,10 +221,68 @@ impl State {
             if record == 0 {
                 self.r.why("a structure of a file without its geometry");
             }
-            let at = if record == 0 || !rays.on() { None } else { rays.take(rays.sizes_of(record + 0x28)[0]) };
+            let at = if record == 0 || !rays.on() { None } else { rays.take_for_a_file(rays.size_of_a_file(record + 0x28)) };
             put(entry + 0x20, at.unwrap_or(0));
             if at.is_none() {
                 put(entry + 0x18, 0u64);
+            }
+        }
+    }
+
+    /// The bytes of structures there is room for in a frame ([`keep_room`]).
+    ///
+    /// # Safety
+    /// The engine's variables.
+    unsafe fn most(&self) -> u64 {
+        // SAFETY: the caller's.
+        unsafe {
+            let most = get::<u64>(self.base + place::BYTES_MOST);
+            if ROOM_IS_KEPT.load(Relaxed) { most } else { most.saturating_sub(get(self.base + place::BYTES_GOING)) }
+        }
+    }
+
+    /// How many materials and how many bytes the frame has so far.
+    ///
+    /// # Safety
+    /// The engine's variables.
+    unsafe fn used(&self) -> (u16, u64) {
+        // SAFETY: the caller's.
+        unsafe { (get(self.base + place::MATERIALS_USED), get(self.base + place::BYTES_COUNTED)) }
+    }
+
+    /// The engine is about to look whether one more new structure of a file may come into the frame.
+    ///
+    /// # Safety
+    /// The engine's variables, on the thread that fills them.
+    unsafe fn takes_turns(&self, file: usize) {
+        // SAFETY: the caller's.
+        unsafe {
+            if !self.r.rays.waits(file, self.most()) {
+                TURN.set(Some(Turn::Comes));
+                return;
+            }
+            let new_most = self.base + place::FILES_NEW_MOST;
+            TURN.set(Some(Turn::Waits(get(new_most))));
+            put(new_most, 0u32);
+        }
+    }
+
+    /// The engine is done with one of the frame's structures; `before`: what was [`used`](State::used) until then. One that waits has left its materials in
+    /// the engine's list by now, which nobody names: the next one's go there instead. (Else hundreds that wait would fill that list with every frame.)
+    ///
+    /// # Safety
+    /// As [`State::takes_turns`]; `entry` is nothing or the entry the engine has just made for it.
+    unsafe fn turned(&self, before: (u16, u64), entry: usize) {
+        match TURN.take() {
+            None => {}
+            // (The engine counts it from the next frame on. Until 3.1.11 what it had counted by now was asked, which is nothing: with room for two of them
+            // two hundred came in, and as many went again.)
+            // SAFETY: the caller's.
+            Some(Turn::Comes) if entry != 0 => self.r.rays.came(unsafe { counted_as(get(entry + 0x20), get(entry + 0x38), get(entry + 0x40)) }),
+            Some(Turn::Comes) => {}
+            Some(Turn::Waits(new_most)) => {
+                put(self.base + place::FILES_NEW_MOST, new_most);
+                put(self.base + place::MATERIALS_USED, before.0);
             }
         }
     }
@@ -190,11 +296,10 @@ impl State {
         // SAFETY: the caller's.
         unsafe {
             let at = |place: usize| self.base + place;
-            let most = get::<u64>(at(place::BYTES_MOST)).saturating_sub(get(at(place::BYTES_GOING)));
             self.r.rays.full(
                 u64::from(get::<u16>(at(place::MATERIALS_USED))),
                 [get::<u32>(at(place::FILES_NEW)), get::<u32>(at(place::FILES_NEW_MOST))].map(u64::from),
-                [get::<u64>(at(place::BYTES_COUNTED)), most],
+                [get::<u64>(at(place::BYTES_COUNTED)), self.most()],
             );
         }
     }
@@ -277,6 +382,33 @@ pub(super) fn hooks() -> Vec<Hook> {
     }
 }
 
+static ROOM_IS_KEPT: AtomicBool = AtomicBool::new(false);
+
+/// The engine's room for structures is as large in every frame (`CLANCY_NATIVE_RAYS_STEADY=0`: as the engine has it).
+///
+/// It takes off what was given back and waits for some frames, as on a console that is still in the same memory. Here nearly all of it is of files, whose
+/// structures have memory of ours, and what the engine deals out by itself never filled a quarter of its stretch. So nothing but harm came of it: whenever
+/// some were given back the room shrank, others that had their place lost it and were given back too, and when the room was there again some frames later
+/// hundreds came in at once and pushed out more. With a full room that never ended: a thousand structures and more were built a second, for a player who
+/// stood still, and rays met other things in every tenth frame.
+///
+/// # Safety
+/// As [`super::install`].
+unsafe fn keep_room(base: usize) -> Result<(), String> {
+    // (All or none: a room of two sizes would be worse than either.)
+    // SAFETY: the caller's: bytes of the image's code.
+    if let Some((at, _)) = place::GOING_TAKEN_OFF.iter().find(|(at, was)| unsafe { get::<[u8; 7]>(base + at) } != *was) {
+        return Err(format!("other code at +{at:#x}"));
+    }
+    for (at, was) in &place::GOING_TAKEN_OFF {
+        // (One instruction that does nothing, as long. What is compared behind it is made anew by that comparison.)
+        // SAFETY: as above, and nothing of the engine's runs yet.
+        unsafe { clancy_native_loader::patch(base + at, was, &[0x0F, 0x1F, 0x80, 0, 0, 0, 0]) }.map_err(|e| e.to_string())?;
+    }
+    ROOM_IS_KEPT.store(true, Relaxed);
+    Ok(())
+}
+
 /// What is changed besides whole functions: the import, the one copy, and the one request for memory.
 ///
 /// # Safety
@@ -286,6 +418,16 @@ pub(super) unsafe fn install(base: usize) -> Result<(), String> {
     unsafe {
         if let Err(why) = super::super::rays::room::install(base) {
             tracing::warn!("PC renderer: structures for rays keep the engine's room: {why}");
+        }
+        if super::super::stays_on("CLANCY_NATIVE_RAYS_STEADY")
+            && let Err(why) = keep_room(base)
+        {
+            tracing::warn!("PC renderer: the room for structures shrinks by what was given back: {why}");
+        }
+        if super::super::rays::new_ones_wait()
+            && let Err(why) = clancy_native_loader::call_site(base + place::COMES_WITH, &place::COMES_WITH_CALL, comes_with as *const () as usize)
+        {
+            tracing::warn!("PC renderer: new structures of files do not wait for room: {why}");
         }
         let was: [u8; 8] = get(base + place::SIZES);
         clancy_native_loader::patch(base + place::SIZES, &was, &(sizes as *const () as usize).to_le_bytes()).map_err(|e| format!("the import of a structure's sizes: {e}"))?;

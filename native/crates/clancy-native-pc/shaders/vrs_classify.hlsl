@@ -15,19 +15,25 @@ cbuffer Params : register(b0) {
     uint vecW;
     uint vecH;
     uint tileSize;
-    uint flags;        // bit 0: performance/aggressive, bit 1: hasMotion, bit 2: hdr
+    uint flags;        // bit 0: performance/aggressive, bit 1: hasMotion, bit 2: hdr, bit 3: hasDepth, bit 4: additionalRates
     float motionScaleX;
     float motionScaleY;
+    uint depthW;
+    uint depthH;
 };
 
 Texture2D<float4> gColor  : register(t0);
 Texture2D<float2> gMotion : register(t1);
+Texture2D<float>  gDepth  : register(t2);
 RWTexture2D<uint> gSri    : register(u0);
 
 static const uint RATE_1X1 = 0x0u;
 static const uint RATE_1X2 = 0x1u;
 static const uint RATE_2X1 = 0x4u;
 static const uint RATE_2X2 = 0x5u;
+static const uint RATE_2X4 = 0x6u;
+static const uint RATE_4X2 = 0x9u;
+static const uint RATE_4X4 = 0xAu;
 
 groupshared float3 sLogRgb[16][16];
 groupshared float  sMaxX[4];
@@ -35,6 +41,8 @@ groupshared float  sMaxY[4];
 groupshared float  sSumX[4];
 groupshared float  sSumY[4];
 groupshared float  sMotSum[4];
+groupshared float  sMinD[4];
+groupshared float  sMaxD[4];
 
 float3 toPerceptual(float3 rgb) {
     // Sanitize NaN/Inf and negative HDR values; log2(1 + x) gives Weber-Fechner perceptual
@@ -129,17 +137,31 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint gidx : SV_
         }
     }
 
-    // Optional sparse motion magnitude (16 samples across the tile) when sanitized motion vectors exist.
+    // Optional sparse motion magnitude & reverse-Z depth range (16 samples across the tile).
     float localMot = 0.0;
-    if ((flags & 2u) != 0u && vecW > 0u && vecH > 0u && gtid.x < 4u && gtid.y < 4u) {
+    float localMinD = 1e30;
+    float localMaxD = 0.0;
+    bool sampleSparse = (gtid.x < 4u && gtid.y < 4u);
+    if (sampleSparse) {
         uint px = min(originX + (gtid.x * ts) / 4u + ts / 8u, maxXCoord);
         uint py = min(originY + (gtid.y * ts) / 4u + ts / 8u, maxYCoord);
-        uint vx = min((px * vecW) / max(renderW, 1u), vecW - 1u);
-        uint vy = min((py * vecH) / max(renderH, 1u), vecH - 1u);
-        float2 mv = gMotion.Load(int3(vx, vy, 0));
-        if (isfinite(mv.x) && isfinite(mv.y)) {
-            float2 pxVel = mv * float2(motionScaleX, motionScaleY);
-            localMot = length(pxVel);
+        if ((flags & 2u) != 0u && vecW > 0u && vecH > 0u) {
+            uint vx = min((px * vecW) / max(renderW, 1u), vecW - 1u);
+            uint vy = min((py * vecH) / max(renderH, 1u), vecH - 1u);
+            float2 mv = gMotion.Load(int3(vx, vy, 0));
+            if (isfinite(mv.x) && isfinite(mv.y)) {
+                float2 pxVel = mv * float2(motionScaleX, motionScaleY);
+                localMot = length(pxVel);
+            }
+        }
+        if ((flags & 8u) != 0u && depthW > 0u && depthH > 0u) {
+            uint dx = min((px * depthW) / max(renderW, 1u), depthW - 1u);
+            uint dy = min((py * depthH) / max(renderH, 1u), depthH - 1u);
+            float d = gDepth.Load(int3(dx, dy, 0));
+            if (isfinite(d) && d >= 0.0) {
+                localMinD = d;
+                localMaxD = d;
+            }
         }
     }
 
@@ -153,6 +175,8 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint gidx : SV_
     float wSumX = WaveActiveSum(localSumX);
     float wSumY = WaveActiveSum(localSumY);
     float wMot  = WaveActiveSum(localMot);
+    float wMinD = WaveActiveMin(localMinD);
+    float wMaxD = WaveActiveMax(localMaxD);
 
     if (WaveIsFirstLane()) {
         sMaxX[waveIdx] = wMaxX;
@@ -160,6 +184,8 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint gidx : SV_
         sSumX[waveIdx] = wSumX;
         sSumY[waveIdx] = wSumY;
         sMotSum[waveIdx] = wMot;
+        sMinD[waveIdx] = wMinD;
+        sMaxD[waveIdx] = wMaxD;
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -169,12 +195,16 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint gidx : SV_
         float sumGx = 0.0;
         float sumGy = 0.0;
         float sumMot = 0.0;
+        float minD = 1e30;
+        float maxD = 0.0;
         for (uint w = 0u; w < waveCount; ++w) {
             maxGx = max(maxGx, sMaxX[w]);
             maxGy = max(maxGy, sMaxY[w]);
             sumGx += sSumX[w];
             sumGy += sSumY[w];
             sumMot += sMotSum[w];
+            minD = min(minD, sMinD[w]);
+            maxD = max(maxD, sMaxD[w]);
         }
 
         float pairs = (ts == 16u) ? 240.0 : float(ts * ts);
@@ -183,6 +213,12 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint gidx : SV_
         float avgMot = sumMot / 16.0;
 
         bool aggressive = (flags & 1u) != 0u;
+        bool hasDepth = (flags & 8u) != 0u && depthW > 0u && depthH > 0u && minD <= maxD;
+        bool addRates = (flags & 16u) != 0u;
+        bool isSky = hasDepth && maxD <= 1e-5;
+        bool nearFg = hasDepth && maxD > 0.08;
+        bool depthEdge = hasDepth && minD > 1e-5 && (maxD / minD) > 1.35;
+
         // Perceptual log2-contrast thresholds:
         // Balanced keeps phone, text, signs, wires, faces, and crisp edges strictly 1x1.
         // Performance relaxes mid-contrast surfaces while STILL locking sharp text/UI edges to 1x1.
@@ -190,12 +226,20 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint gidx : SV_
         float t2x2 = aggressive ? 0.042 : 0.022;
         float tAvg = aggressive ? 0.022 : 0.012;
 
-        // Gentle velocity boost during fast camera pans / high-speed driving ONLY on low/mid-contrast tiles
-        // (never degrades stark high-contrast text/phone/signs).
-        if ((flags & 2u) != 0u && avgMot > 4.0 && max(maxGx, maxGy) < t1x1 * 2.2) {
-            t1x1 *= 1.35;
-            t2x2 *= 1.45;
-            tAvg *= 1.35;
+        // Tighten near foreground (< ~1.25 m in reverse-Z: phone, hands, steering wheel, weapons).
+        if (nearFg) {
+            t1x1 *= 0.65;
+            t2x2 *= 0.65;
+            tAvg *= 0.65;
+        }
+
+        // Protect fast-moving objects (cars, traffic, camera pans) from frame N-1 SRI lag and edge smearing:
+        // tighten thresholds slightly and disallow coarse 4x2/2x4 rates on non-sky moving tiles.
+        bool moving = (flags & 2u) != 0u && avgMot > 3.0;
+        if (moving && !isSky) {
+            t1x1 *= 0.85;
+            t2x2 *= 0.85;
+            tAvg *= 0.85;
         }
 
         bool needX = (maxGx > t1x1) || (avgGx > tAvg);
@@ -204,10 +248,18 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint gidx : SV_
         bool flatY = (maxGy <= t2x2) && (avgGy <= tAvg * 0.5);
 
         uint rate;
-        if (needX && needY) {
+        if (isSky && flatX && flatY) {
+            rate = addRates ? RATE_4X4 : RATE_2X2;
+        } else if (depthEdge && max(maxGx, maxGy) > t2x2) {
+            rate = RATE_1X1;
+        } else if (needX && needY) {
             rate = RATE_1X1;
         } else if (flatX && flatY) {
-            rate = RATE_2X2;
+            if (aggressive && addRates && !nearFg && !moving && maxGx <= t2x2 * 0.35 && maxGy <= t2x2 * 0.35) {
+                rate = (maxGx <= maxGy) ? RATE_4X2 : RATE_2X4;
+            } else {
+                rate = RATE_2X2;
+            }
         } else if (!needX && needY) {
             rate = RATE_2X1;
         } else if (needX && !needY) {

@@ -19,7 +19,7 @@
 //! - `performance` / `perf` / `2`: Aggressive Content-Adaptive VRS Tier 2 (still locks crisp text/phone to `1x1`; uniform `2x2` on Tier 1)
 //! - `uniform_2x1` / `2x1`: explicit uniform per-draw `2x1` (Tier 1)
 //! - `uniform_2x2` / `2x2`: explicit uniform per-draw `2x2` (Tier 1)
-//! - `auto` / unset: `adaptive` on 4 GB GPUs with VRS >= Tier 1, `off` on 6 GB+ GPUs.
+//! - `auto` / unset: `adaptive` on 4 GB and 6 GB GPUs with VRS >= Tier 1, `off` on >6.5 GB GPUs.
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
@@ -38,6 +38,9 @@ const _: () = {
     assert!(D3D12_SHADING_RATE_1X2.0 == 0x1);
     assert!(D3D12_SHADING_RATE_2X1.0 == 0x4);
     assert!(D3D12_SHADING_RATE_2X2.0 == 0x5);
+    assert!(D3D12_SHADING_RATE_2X4.0 == 0x6);
+    assert!(D3D12_SHADING_RATE_4X2.0 == 0x9);
+    assert!(D3D12_SHADING_RATE_4X4.0 == 0xA);
 };
 
 const CLASSIFY_DXIL: &[u8] = include_bytes!("../../shaders/vrs_classify.dxil");
@@ -90,10 +93,10 @@ impl VrsMode {
                 if has_tier2 { VrsMode::AdaptivePerf } else { VrsMode::Uniform2x2 }
             }
             _ => match tier {
-                VramTier::Small4Gb => {
+                VramTier::Small4Gb | VramTier::Medium6Gb => {
                     if has_tier2 { VrsMode::Adaptive } else { VrsMode::Uniform2x1 }
                 }
-                VramTier::Medium6Gb | VramTier::Standard => VrsMode::Off,
+                VramTier::Standard => VrsMode::Off,
             },
         }
     }
@@ -110,7 +113,7 @@ pub(super) fn mode() -> VrsMode {
         let chosen = VrsMode::parse(raw.as_deref(), tier, hw_tier, tile);
         if chosen != VrsMode::Off {
             tracing::info!(
-                "PC renderer: [GTX-VRS] hardware Variable Rate Shading Tier {hw_tier} active ({}, tile={tile}px, G-buffer 3+ MRT only; CLANCY_GTX_VRS=off|adaptive|performance|2x1|2x2)",
+                "PC renderer: [GTX-VRS] hardware Variable Rate Shading Tier {hw_tier} active ({}, tile={tile}px, G-buffer 2+ colour MRT + depth; motion vectors excluded; CLANCY_GTX_VRS=off|adaptive|performance|2x1|2x2)",
                 chosen.label()
             );
         } else if hw_tier >= D3D12_VARIABLE_SHADING_RATE_TIER_1.0 && !matches!(tier, VramTier::Standard) {
@@ -226,8 +229,23 @@ fn sri_barrier(
 
 const D3D12_BARRIER_BARRIER_FLAG_NONE_WORKAROUND: D3D12_TEXTURE_BARRIER_FLAGS = D3D12_TEXTURE_BARRIER_FLAG_NONE;
 
+/// Maps a depth buffer's DXGI format to a valid shader-readable SRV format for `vrs_classify.hlsl`.
+pub(super) fn depth_srv_format(fmt: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
+    match fmt {
+        DXGI_FORMAT_D32_FLOAT | DXGI_FORMAT_R32_TYPELESS | DXGI_FORMAT_R32_FLOAT => Some(DXGI_FORMAT_R32_FLOAT),
+        DXGI_FORMAT_D32_FLOAT_S8X24_UINT | DXGI_FORMAT_R32G8X24_TYPELESS | DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS => {
+            Some(DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS)
+        }
+        DXGI_FORMAT_D24_UNORM_S8_UINT | DXGI_FORMAT_R24G8_TYPELESS | DXGI_FORMAT_R24_UNORM_X8_TYPELESS => {
+            Some(DXGI_FORMAT_R24_UNORM_X8_TYPELESS)
+        }
+        DXGI_FORMAT_D16_UNORM | DXGI_FORMAT_R16_TYPELESS | DXGI_FORMAT_R16_UNORM => Some(DXGI_FORMAT_R16_UNORM),
+        _ => None,
+    }
+}
+
 /// Inputs for updating the per-frame content-adaptive Shading Rate Image.
-/// `color` and optional `vectors` MUST already be in `Is::Read` (or `COMMON`).
+/// `color`, optional `vectors`, and optional `depth` MUST already be in `Is::Read` (or `COMMON`).
 pub(super) struct ClassifyInputs<'a> {
     pub(super) color: &'a ID3D12Resource,
     pub(super) color_fmt: DXGI_FORMAT,
@@ -237,6 +255,7 @@ pub(super) struct ClassifyInputs<'a> {
     pub(super) render: [u32; 2],
     pub(super) vectors: Option<(&'a ID3D12Resource, DXGI_FORMAT, [u32; 2])>,
     pub(super) vectors_scale: [f32; 2],
+    pub(super) depth: Option<(&'a ID3D12Resource, DXGI_FORMAT, [u32; 2])>,
     pub(super) hdr: bool,
 }
 
@@ -251,7 +270,7 @@ pub(super) fn update(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, i
     if tile < 8 {
         return;
     }
-    update_with(device, list, inputs, m == VrsMode::AdaptivePerf, tile);
+    update_with(device, list, inputs, m == VrsMode::AdaptivePerf, tile, card::vrs_additional_rates());
 }
 
 fn update_with(
@@ -260,6 +279,7 @@ fn update_with(
     inputs: &ClassifyInputs<'_>,
     aggressive: bool,
     tile: u32,
+    additional_rates: bool,
 ) {
     let backing = [
         inputs.color_size[0].max(inputs.render[0]).max(1),
@@ -281,7 +301,7 @@ fn update_with(
     state.left.retain(|(since, _)| since.elapsed() < Duration::from_secs(5));
 
     if state.pass.is_none() {
-        match Pass::new(device, CLASSIFY_DXIL, 8, 2, 1) {
+        match Pass::new(device, CLASSIFY_DXIL, 10, 3, 1) {
             Ok(p) => state.pass = Some(p),
             Err(why) => {
                 state.broken = true;
@@ -359,7 +379,15 @@ fn update_with(
         Some((res, fmt, sz)) => (Some((res, fmt)), sz, true),
         None => (None, [0, 0], false),
     };
-    let flags = u32::from(aggressive) | (u32::from(has_mot) << 1) | (u32::from(inputs.hdr) << 2);
+    let (depth_seen, depth_size, has_depth) = match inputs.depth.and_then(|(res, fmt, sz)| depth_srv_format(fmt).map(|f| (res, f, sz))) {
+        Some((res, fmt, sz)) => (Some((res, fmt)), sz, true),
+        None => (None, [0, 0], false),
+    };
+    let flags = u32::from(aggressive)
+        | (u32::from(has_mot) << 1)
+        | (u32::from(inputs.hdr) << 2)
+        | (u32::from(has_depth) << 3)
+        | (u32::from(additional_rates) << 4);
     let sx = if inputs.vectors_scale[0].is_finite() && inputs.vectors_scale[0] != 0.0 {
         inputs.vectors_scale[0]
     } else {
@@ -379,13 +407,15 @@ fn update_with(
         flags,
         sx.to_bits(),
         sy.to_bits(),
+        depth_size[0],
+        depth_size[1],
     ];
 
     pass.run(
         device,
         list,
         &constants,
-        &[Some((inputs.color, inputs.color_fmt)), vec_seen],
+        &[Some((inputs.color, inputs.color_fmt)), vec_seen, depth_seen],
         &[(tex, DXGI_FORMAT_R8_UINT)],
         grid,
     );
@@ -429,10 +459,29 @@ fn update_with(
     }
 }
 
-/// Checks if the bound render targets form a main deferred 3D G-buffer pass (`3+` single-sample 2D
-/// colour RTs + depth, `>= 640x360`, full quad mask), returning `Some([min_w, min_h])`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TargetMatch {
+    pub(super) size: [u32; 2],
+    /// When `true` (1-MRT + `DepthRead`), only apply if `sri.tex_size == size` so mirrors/UI/shadows stay `1x1`.
+    exact_scene: bool,
+}
+
+/// Only 3/4-channel colour render target formats are eligible for VRS.
+/// 1/2-channel formats (motion vectors `R16G16_FLOAT`/34, `R32G32_FLOAT`/16, `R16G16_SNORM`/37,
+/// AO/masks/IDs) MUST stay strictly `1x1` so FSR/FG motion vectors and utility masks never smear.
 #[inline]
-fn gbuffer_size(bound: &[Bound], quad: u32) -> Option<[u32; 2]> {
+fn is_vrs_colour_format(title_format: u32) -> bool {
+    matches!(
+        super::decode::pc_format(title_format),
+        10 | 24 | 26 | 28 | 29 | 87 | 91
+    )
+}
+
+/// Checks if the bound render targets form a main 3D scene G-buffer pass eligible for VRS:
+/// `2+` single-sample 2D 3/4-channel colour RTs + depth (`>= 640x360`, full quad mask).
+/// 1-MRT passes (such as RAGE 9's fullscreen `R16G16_FLOAT + DepthRead` motion vector pass) stay strictly `1x1`.
+#[inline]
+fn gbuffer_size(bound: &[Bound], quad: u32) -> Option<TargetMatch> {
     if quad != 0xf {
         return None;
     }
@@ -447,12 +496,23 @@ fn gbuffer_size(bound: &[Bound], quad: u32) -> Option<[u32; 2]> {
         if b.tex.depth() {
             has_depth = true;
         } else {
+            if !is_vrs_colour_format(b.tex.title.format) {
+                return None;
+            }
             colours += 1;
             min_w = min_w.min(b.tex.title.width);
             min_h = min_h.min(b.tex.title.height);
         }
     }
-    (colours >= 3 && has_depth && min_w >= 640 && min_h >= 360).then_some([min_w as u32, min_h])
+    if min_w < 640 || min_h < 360 {
+        return None;
+    }
+    let size = [min_w as u32, min_h];
+    if colours >= 2 && has_depth {
+        Some(TargetMatch { size, exact_scene: false })
+    } else {
+        None
+    }
 }
 
 /// Per-recorder cache eliminating global `RwLock` + `Arc::clone` contention on every draw call.
@@ -460,14 +520,14 @@ fn gbuffer_size(bound: &[Bound], quad: u32) -> Option<[u32; 2]> {
 pub(super) struct VrsCache {
     epoch: u64,
     sri: Option<Arc<PublishedSri>>,
-    /// Cached G-buffer target dimensions from the last `bind_targets()` call (`None` = non-G-buffer).
-    pub(super) target_size: Option<[u32; 2]>,
+    /// Cached scene target match from the last `bind_targets()` call (`None` = non-scene / UI / shadow).
+    pub(super) target: Option<TargetMatch>,
 }
 
-/// Refreshes `cache.target_size` when bound render targets change (once per `bind_targets`, not per draw).
+/// Refreshes `cache.target` when bound render targets change (once per `bind_targets`, not per draw).
 #[inline]
 pub(super) fn on_targets_bound(bound: &[Bound], cache: &mut VrsCache) {
-    cache.target_size = gbuffer_size(bound, 0xf);
+    cache.target = gbuffer_size(bound, 0xf);
 }
 
 /// Cached VRS state per graphics command list (`Fixed::vrs`).
@@ -492,8 +552,8 @@ pub(super) unsafe fn apply(
     state: &mut ListState,
     cache: &mut VrsCache,
 ) {
-    let rt_size = if quad == 0xf { cache.target_size } else { None };
-    let Some(rt_size) = rt_size else {
+    let target = if quad == 0xf { cache.target } else { None };
+    let Some(target) = target else {
         // Non-G-buffer draw (UI, HUD, menus, shadows, post-process, mirrors): force 1x1 cleanly.
         if state.rate != D3D12_SHADING_RATE_1X1.0 || state.sri_id != 0 {
             // SAFETY: caller's contract.
@@ -508,6 +568,7 @@ pub(super) unsafe fn apply(
         }
         return;
     };
+    let rt_size = target.size;
 
     match mode {
         VrsMode::Off => {}
@@ -517,10 +578,13 @@ pub(super) unsafe fn apply(
                 cache.sri = CURRENT_SRI.read().unwrap_or_else(|e| e.into_inner()).clone();
                 cache.epoch = epoch;
             }
-            // Ensure the SRI covers the full G-buffer RT dimensions (zero D3D12 out-of-bounds risk).
+            // Ensure the SRI covers the full target RT dimensions (and matches exactly for 1-MRT + DepthRead).
             if let Some(sri) = cache.sri.as_ref()
-                && sri.tex_size[0] >= rt_size[0]
-                && sri.tex_size[1] >= rt_size[1]
+                && if target.exact_scene {
+                    sri.tex_size == rt_size
+                } else {
+                    sri.tex_size[0] >= rt_size[0] && sri.tex_size[1] >= rt_size[1]
+                }
             {
                 if state.sri_id != sri.id || state.rate != D3D12_SHADING_RATE_1X1.0 {
                     // SAFETY: `sri.resource` is in SHADING_RATE_SOURCE layout and kept alive >= 5s on resize.
@@ -573,10 +637,33 @@ mod tests {
     use crate::render::testgpu::Gpu;
 
     #[test]
+    fn vrs_colour_format_excludes_motion_vectors_and_masks() {
+        let mut rejected = 0;
+        let mut accepted = 0;
+        for fmt in 0u32..256 {
+            let pc = super::super::decode::pc_format(fmt);
+            let ok = is_vrs_colour_format(fmt);
+            match pc {
+                34 | 16 | 37 | 61 => {
+                    assert!(!ok, "title format {fmt} (pc={pc}) must be excluded from VRS");
+                    rejected += 1;
+                }
+                10 | 24 | 26 | 28 | 29 | 87 | 91 => {
+                    assert!(ok, "title format {fmt} (pc={pc}) must be accepted for VRS");
+                    accepted += 1;
+                }
+                _ => assert!(!ok),
+            }
+        }
+        assert!(rejected > 0 && accepted > 0);
+    }
+
+    #[test]
     fn vrs_mode_defaults_and_overrides_match_policy() {
         assert_eq!(VrsMode::parse(None, VramTier::Small4Gb, 2, 16), VrsMode::Adaptive);
         assert_eq!(VrsMode::parse(None, VramTier::Small4Gb, 1, 0), VrsMode::Uniform2x1);
-        assert_eq!(VrsMode::parse(None, VramTier::Medium6Gb, 2, 16), VrsMode::Off);
+        assert_eq!(VrsMode::parse(None, VramTier::Medium6Gb, 2, 16), VrsMode::Adaptive);
+        assert_eq!(VrsMode::parse(None, VramTier::Medium6Gb, 1, 0), VrsMode::Uniform2x1);
         assert_eq!(VrsMode::parse(None, VramTier::Standard, 2, 16), VrsMode::Off);
         assert_eq!(VrsMode::parse(Some("performance"), VramTier::Medium6Gb, 2, 16), VrsMode::AdaptivePerf);
         assert_eq!(VrsMode::parse(Some("performance"), VramTier::Medium6Gb, 1, 0), VrsMode::Uniform2x2);
@@ -706,7 +793,34 @@ mod tests {
             upload.Unmap(0, None);
         }
 
-        // Upload color image and run two consecutive classifier updates (first COMMON->UAV->SRI, second SRI->UAV->SRI).
+        // Upload color image + depth texture (tile (1, 1) flat sky = 0.0 -> 4x4 if AdditionalShadingRatesSupported;
+        // other tiles = 0.02 mid-distance so text/stripes stay exact).
+        let depth_tex = super::super::passes::texture(&gpu.device, [w, h], DXGI_FORMAT_R32_FLOAT).unwrap();
+        let mut d_fp = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+        let mut d_total = 0u64;
+        unsafe {
+            gpu.device.GetCopyableFootprints(&depth_tex.GetDesc(), 0, 1, 0, Some(&mut d_fp), None, None, Some(&mut d_total));
+        }
+        let d_pitch = d_fp.Footprint.RowPitch as usize;
+        let mut d_bytes = vec![0u8; d_pitch * h as usize];
+        let mid_z = 0.02f32.to_le_bytes();
+        for y in 0..h {
+            for x in 0..w {
+                let is_sky_tile = x >= tile && x < 2 * tile && y >= tile && y < 2 * tile;
+                if !is_sky_tile {
+                    let off = y as usize * d_pitch + x as usize * 4;
+                    d_bytes[off..off + 4].copy_from_slice(&mid_z);
+                }
+            }
+        }
+        let d_upload = make_buf(D3D12_HEAP_TYPE_UPLOAD, d_total, D3D12_RESOURCE_STATE_GENERIC_READ);
+        unsafe {
+            let mut p = std::ptr::null_mut();
+            d_upload.Map(0, None, Some(&mut p)).unwrap();
+            std::ptr::copy_nonoverlapping(d_bytes.as_ptr(), p.cast::<u8>(), d_bytes.len());
+            d_upload.Unmap(0, None);
+        }
+        let add_rates = opts6.AdditionalShadingRatesSupported.as_bool();
         let inputs = ClassifyInputs {
             color: &color_tex,
             color_fmt: DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -714,6 +828,7 @@ mod tests {
             render: [w, h],
             vectors: None,
             vectors_scale: [1.0, 1.0],
+            depth: Some((&depth_tex, DXGI_FORMAT_R32_FLOAT, [w, h])),
             hdr: false,
         };
         gpu.run(|list| {
@@ -727,15 +842,30 @@ mod tests {
                 Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                 Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: fp },
             };
+            let d_dst = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::ManuallyDrop::new(Some(depth_tex.clone())),
+                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+            };
+            let d_src = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::ManuallyDrop::new(Some(d_upload.clone())),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: d_fp },
+            };
             unsafe {
                 list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+                list.CopyTextureRegion(&d_dst, 0, 0, 0, &d_src, None);
                 std::mem::ManuallyDrop::into_inner(dst.pResource);
                 std::mem::ManuallyDrop::into_inner(src.pResource);
+                std::mem::ManuallyDrop::into_inner(d_dst.pResource);
+                std::mem::ManuallyDrop::into_inner(d_src.pResource);
             }
             super::super::passes::turn(list, &color_tex, super::super::passes::Is::Home, super::super::passes::Is::Read);
-            update_with(&gpu.device, list, &inputs, false, tile);
-            update_with(&gpu.device, list, &inputs, false, tile);
+            super::super::passes::turn(list, &depth_tex, super::super::passes::Is::Home, super::super::passes::Is::Read);
+            update_with(&gpu.device, list, &inputs, false, tile, add_rates);
+            update_with(&gpu.device, list, &inputs, false, tile, add_rates);
             super::super::passes::turn(list, &color_tex, super::super::passes::Is::Read, super::super::passes::Is::Home);
+            super::super::passes::turn(list, &depth_tex, super::super::passes::Is::Read, super::super::passes::Is::Home);
         });
 
         let published = CURRENT_SRI.read().unwrap().clone().expect("SRI should be published");
@@ -801,12 +931,13 @@ mod tests {
             readback.Unmap(0, None);
         }
         let at = |tx: u32, ty: u32| sri_bytes[ty as usize * sri_pitch + tx as usize];
-        assert_eq!(at(1, 1), 0x5, "flat sky/road tile must be 2x2 (0x5)");
+        let expected_sky = if add_rates { 0xAu8 } else { 0x5u8 };
+        assert_eq!(at(1, 1), expected_sky, "flat sky tile must be 4x4 (0xA) when supported else 2x2 (0x5)");
         assert_eq!(at(10, 1), 0x0, "high-contrast text/phone tile must be 1x1 (0x0)");
         assert_eq!(at(20, 1), 0x4, "horizontal-stripe tile must be 2x1 (0x4)");
         assert_eq!(at(30, 1), 0x1, "vertical-stripe tile must be 1x2 (0x1)");
         println!(
-            "Adaptive VRS Tier 2 ({}x{} -> {}x{} SRI) verified: flat=0x{:x}, text=0x{:x}, hstripe=0x{:x}, vstripe=0x{:x}",
+            "Adaptive VRS Tier 2 ({}x{} -> {}x{} SRI, add_rates={add_rates}) verified: sky=0x{:x}, text=0x{:x}, hstripe=0x{:x}, vstripe=0x{:x}",
             w, h, grid[0], grid[1], at(1, 1), at(10, 1), at(20, 1), at(30, 1)
         );
         assert!(gpu.complaints().is_empty(), "D3D12 debug layer complaints: {:?}", gpu.complaints());

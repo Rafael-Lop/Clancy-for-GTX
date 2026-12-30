@@ -347,7 +347,6 @@ impl Submission {
         }
         ok
     }
-
     fn flush(&self, which: usize, g: &mut Going) {
         if g.group.is_empty() {
             return;
